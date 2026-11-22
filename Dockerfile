@@ -37,9 +37,9 @@ COPY tmux.conf             /usr/local/share/claude-unraid-manager/tmux.conf
 COPY bashrc                /usr/local/share/claude-unraid-manager/bashrc
 RUN printf '\n' >> /etc/bash.bashrc && cat /usr/local/share/claude-unraid-manager/bashrc >> /etc/bash.bashrc
 COPY settings.json         /usr/local/share/claude-unraid-manager/settings.json
-COPY entrypoint.sh generate-claude-md.sh host boot-mode logs claude-guard claude-session claude-settings-merge claude-login /usr/local/bin/
+COPY entrypoint.sh generate-claude-md.sh host boot-mode docker-mode logs claude-guard claude-session claude-settings-merge claude-login /usr/local/bin/
 RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/generate-claude-md.sh \
-             /usr/local/bin/host /usr/local/bin/boot-mode /usr/local/bin/logs /usr/local/bin/claude-guard \
+             /usr/local/bin/host /usr/local/bin/boot-mode /usr/local/bin/docker-mode /usr/local/bin/logs /usr/local/bin/claude-guard \
              /usr/local/bin/claude-session /usr/local/bin/claude-settings-merge \
              /usr/local/bin/claude-login
 
