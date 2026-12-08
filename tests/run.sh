@@ -288,14 +288,16 @@ expect_not_contains "$TMP/CLAUDE.md" "docker inspect <name>"
 echo "scanner: behind the guardian, with its scan"
 rm -f "$TMP/CLAUDE.md"
 GS="$TMP/gen-guardian"; GC="$TMP/gen-guardian-cache"; mkdir -p "$GC"
-# The guardian scanned at its start; the generator takes that scan as it is.
+# An old scan in the guardian: the generator asks for a fresh one.
 { echo "::SCAN_AT::$(date -d '2026-12-01 10:20' +%s)"; cat "$TMP/scan.txt"; } > "$GC/scan.txt"
 start_scan_server "$GS" HOST_SCAN_CACHE="$GC" HOST_SCAN_SCRIPT="$TMP/gen-scan-script" HOST_SCAN_ENTER=env
 GUARDIAN_DIR="$GS" behind_guardian
 expect_contains "$TMP/CLAUDE.md" "Unraid 7.0.1"
 expect_contains "$TMP/CLAUDE.md" "tank 10.9T 4.2T 6.7T ONLINE"
 expect_contains "$TMP/CLAUDE.md" "### Virtual Machines"
-expect_contains "$TMP/CLAUDE.md" "scanned at 2026-12-01 10:20 by the guardian"
+expect_contains "$TMP/CLAUDE.md" "scanned at $(date '+%Y-%m-%d') "
+expect_contains "$TMP/CLAUDE.md" "by the guardian"
+expect_not_contains "$TMP/CLAUDE.md" "scanned at 2026-12-01 10:20"
 expect_contains "$TMP/CLAUDE.md" "run \`host-status\`"
 expect_not_contains "$TMP/CLAUDE.md" "Commands: \`host "       # no host commands behind the guardian
 expect_not_contains "$TMP/CLAUDE.md" "No host scan"
@@ -717,13 +719,14 @@ first=$(scan_at)
 gs fresh >/dev/null
 if [ "$(scan_at)" = "$first" ]; then pass "fresh: a scan younger than a minute is reused"; else fail "rescanned within the interval"; fi
 sed -i "s/^::SCAN_AT::.*/::SCAN_AT::$(( first - 120 ))/" "$HS/cache/scan.txt"
-out=$(gs cached)
-if [[ "$out" == "::SCAN_AT::$(( first - 120 ))"* ]]; then pass "cached: an older scan is returned as it is"; else fail "cached rescanned: $(head -1 <<< "$out")"; fi
 gs fresh >/dev/null
 if [ "$(scan_at)" -ge "$first" ]; then pass "fresh: an older scan is replaced"; else fail "older scan not replaced"; fi
 sed -i "s/^::SCAN_AT::.*/::SCAN_AT::$(( first - 120 ))/" "$HS/cache/scan.txt"
 gs 'rm -rf / ; please' >/dev/null
-if [ "$(scan_at)" -ge "$first" ]; then pass "any other request counts as fresh"; else fail "unknown request"; fi
+if [ "$(scan_at)" -ge "$first" ]; then pass "the request word decides nothing"; else fail "unknown request"; fi
+sed -i "s/^::SCAN_AT::.*/::SCAN_AT::$(( first - 120 ))/" "$HS/cache/scan.txt"
+gs cached >/dev/null
+if [ "$(scan_at)" -ge "$first" ]; then pass "no cached-only request: an old scan is replaced"; else fail "old scan returned for 'cached'"; fi
 cp "$HS/cache/scan.txt" "$HS/good"
 st=0; out=$(gs fresh HOST_SCAN_MIN_INTERVAL=0 HOST_SCAN_ENTER=false) || st=$?
 if [ "$st" = 1 ] && [[ "$out" == "::SCAN_ERROR::"* ]]; then pass "failed scan: SCAN_ERROR reply, exit 1"; else fail "failed scan: $st $out"; fi
@@ -731,22 +734,12 @@ if cmp -s "$HS/good" "$HS/cache/scan.txt" && [ -z "$(find "$HS/cache" -name 'sca
 sed -i "s/^::SCAN_AT::.*/::SCAN_AT::$(( $(date +%s) + 3600 ))/" "$HS/cache/scan.txt"
 gs fresh >/dev/null
 if [ "$(scan_at)" -le "$(date +%s)" ]; then pass "a scan from the future is replaced"; else fail "future scan kept"; fi
-rm -f "$HS/cache/scan.txt"
-out=$(gs cached)
-if grep -q '^::HOSTNAME::tower' <<< "$out"; then pass "cached without a scan: scans"; else fail "cached, empty cache: $out"; fi
 # A hung scan is killed after HOST_SCAN_TIMEOUT and does not keep the lock.
 printf '#!/bin/sh\nsleep 30\n' > "$HS/hang30"; chmod +x "$HS/hang30"
 start=$(date +%s)
 st=0; out=$(gs fresh HOST_SCAN_MIN_INTERVAL=0 HOST_SCAN_TIMEOUT=1 HOST_SCAN_ENTER="$HS/hang30") || st=$?
 if [ "$st" = 1 ] && [[ "$out" == "::SCAN_ERROR::"* ]] && [ $(( $(date +%s) - start )) -lt 10 ]; then pass "hung scan: killed after the timeout"; else fail "hung scan: $st $out"; fi
 if flock -n "$HS/cache/lock" true; then pass "hung scan: lock released"; else fail "hung scan: lock still held"; fi
-# A cached scan is served while another scan holds the lock.
-flock "$HS/cache/lock" sleep 3 & locker=$!
-sleep 0.3
-start=$(date +%s)
-out=$(gs cached)
-if grep -q '^::HOSTNAME::tower' <<< "$out" && [ $(( $(date +%s) - start )) -lt 2 ]; then pass "cached: served without waiting for a running scan"; else fail "cached waited for the lock"; fi
-wait "$locker"
 # Two requests at once: one scan, both get it.
 rm -f "$HS/cache/scan.txt"
 gs fresh > "$HS/r1" & gs fresh > "$HS/r2"; wait

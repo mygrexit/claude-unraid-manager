@@ -64,10 +64,10 @@ cmds() {
 }
 
 # Behind the guardian the host scan comes from its scan service (scan.sock
-# in a directory mounted here read-only). "cached" takes the scan the
-# guardian made at its own start, so restarting this container does not
-# wake disks. At boot both containers start together, so give the socket a
-# moment.
+# in a directory mounted here read-only): a fresh scan at every start, like
+# the scan through `host` with the raw socket (one younger than a minute is
+# reused; at boot the guardian has just made one). At boot both containers
+# start together, so give the socket a moment.
 GUARDIAN_DIR="${GUARDIAN_DIR:-/run/guardian}"
 GUARDIAN_DIR="${GUARDIAN_DIR%/}"
 # The directory of a proxy socket DOCKER_HOST points at (also an older or
@@ -82,7 +82,7 @@ read_guardian_scan() {
     sleep 1
   done
   [ -S "$sock" ] || return 0
-  echo cached | timeout 255 socat -t 250 - "UNIX-CONNECT:$sock" 2>/dev/null || true
+  echo fresh | timeout 255 socat -t 250 - "UNIX-CONNECT:$sock" 2>/dev/null || true
 }
 
 list_containers() {

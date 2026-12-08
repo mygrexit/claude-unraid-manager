@@ -179,17 +179,16 @@ pools with `zpool status`, btrfs filesystems, array state with parity check and 
 from the md driver, pools, shares, VMs, plugins, User Scripts, network
 interfaces.
 
-- **When:** once when the guardian starts (at boot the array is coming up and
-  the disks spin anyway), and when Claude runs `host-status`; a scan younger
-  than a minute is reused. claude-unraid-manager's own start takes the last
-  scan as it is, so restarting it does not wake disks. No timer. A scan
-  wakes spun-down disks (SMART, btrfs), so Claude is told to use it while
-  debugging, not routinely. An update of the image restarts the guardian and
-  so also scans once.
+- **When:** when the guardian starts (at boot the array is coming up and the
+  disks spin anyway), when claude-unraid-manager starts (so `CLAUDE.md` is
+  always current), and when Claude runs `host-status`; a scan younger than a
+  minute is reused, so at boot there is one scan for both. No timer. A scan
+  wakes spun-down disks (SMART, btrfs), so Claude is told to use
+  `host-status` while debugging, not routinely.
 - **Boundary:** the guardian is privileged with the host's PID namespace for
   this scan (it enters the host's namespaces, like `host` does). Claude can
-  only ask for a scan: the request is one word (`cached` or `fresh`), nothing
-  else is read from the connection, and the script is fixed in the image.
+  only ask for a scan: one word is read from the connection and ignored, and
+  the script is fixed in the image.
 
 **Robustness:** if the filter or the scan service stops, the guardian exits
 and Docker restarts it (`--restart unless-stopped`); a healthcheck watches

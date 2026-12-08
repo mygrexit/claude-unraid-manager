@@ -3,12 +3,11 @@
 # to scan.sock (started by socat in `guardian`; stdin and stdout are the
 # connection).
 #
-# The request is one word, and nothing else is read from the client:
-#   cached   the last scan, whatever its age (the manager at start-up; a
-#            restart of the manager does not wake disks)
-#   fresh    a new scan, unless the last one is younger than
-#            HOST_SCAN_MIN_INTERVAL seconds (host-status)
-# Anything else counts as fresh.
+# Every connection asks for a scan: the manager at its start and
+# host-status. A scan younger than HOST_SCAN_MIN_INTERVAL seconds is reused
+# (at boot the guardian and the manager start within a minute). The client
+# sends one word ("fresh"); it is read, at most 16 bytes, and ignored.
+# Nothing the client sends decides anything.
 #
 # The reply is the scan: a ::SCAN_AT::<epoch> line, then host-scan.sh's
 # ::KEY::value lines. On failure, one ::SCAN_ERROR::<reason> line. The scan
@@ -29,16 +28,9 @@ case "$TIMEOUT" in ''|0|*[!0-9]*) TIMEOUT=120 ;; esac
 # How to reach the host; tests replace it with a plain shell.
 read -r -a ENTER <<< "${HOST_SCAN_ENTER:-nsenter -t 1 -m -u -i -n -p --}"
 
-req=""
-IFS= read -r -n 16 -t 5 req || true
-case "$req" in cached) ;; *) req=fresh ;; esac
+IFS= read -r -n 16 -t 5 _ || true
 
 mkdir -p "$CACHE" || { echo "::SCAN_ERROR::no cache directory"; exit 1; }
-# A cached scan needs no lock: it is replaced atomically (mv).
-if [ "$req" = cached ] && grep -q '^::SCAN_AT::[0-9]' "$CACHE/scan.txt" 2>/dev/null; then
-  cat "$CACHE/scan.txt"
-  exit 0
-fi
 # One scan at a time; a second request waits and then gets that scan.
 exec 9> "$CACHE/lock"
 if ! flock -w $(( TIMEOUT + 10 )) 9; then
@@ -50,13 +42,9 @@ last=$(sed -n 's/^::SCAN_AT:://p' "$CACHE/scan.txt" 2>/dev/null | head -1)
 case "$last" in ''|*[!0-9]*) last=0 ;; esac
 now=$(date +%s)
 keep=false
-if [ "$last" -gt 0 ]; then
-  if [ "$req" = cached ]; then
-    keep=true
-  # A scan from the future (clock set back since) counts as stale.
-  elif [ "$last" -le "$now" ] && [ $(( now - last )) -lt "$MIN_INTERVAL" ]; then
-    keep=true
-  fi
+# A scan from the future (clock set back since) counts as stale.
+if [ "$last" -gt 0 ] && [ "$last" -le "$now" ] && [ $(( now - last )) -lt "$MIN_INTERVAL" ]; then
+  keep=true
 fi
 
 if [ "$keep" = false ]; then
@@ -66,7 +54,7 @@ if [ "$keep" = false ]; then
   if { echo "::SCAN_AT::$now"; timeout -k 5 "$TIMEOUT" "${ENTER[@]}" sh -c "$(cat "$SCRIPT")" 9>&-; } > "$tmp" 2>/dev/null \
      && grep -q '^::HOSTNAME::.' "$tmp"; then
     mv -f "$tmp" "$CACHE/scan.txt"
-    echo "guardian-scan: scan written ($(grep -c '^::' "$CACHE/scan.txt") entries, request: $req)" >&2
+    echo "guardian-scan: scan written ($(grep -c '^::' "$CACHE/scan.txt") entries)" >&2
   else
     rm -f "$tmp"
     echo "guardian-scan: scan failed or took over ${TIMEOUT} s (is the guardian privileged with --pid=host?)" >&2
