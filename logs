@@ -135,13 +135,12 @@ api_logs() {
   rm -f "$body"
 }
 
+# shellcheck source=docker-env
+. "$(dirname "$0")/docker-env"
 mode=$("$(dirname "$0")/docker-mode")
 if [ "$mode" = proxy ]; then
   raw=$(api_logs)
 else
-  # With the raw socket, a DOCKER_HOST left pointing at the proxy would
-  # refuse the inspect `docker logs` starts with.
-  if [ "$mode" = full ]; then export DOCKER_HOST="unix://${DOCKER_SOCK:-/var/run/docker.sock}"; fi
   raw=$(docker logs "${opts[@]}" -- "$name" 2>&1)
 fi
 status=$?

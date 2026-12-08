@@ -295,11 +295,9 @@ for _ in $(seq 90); do raw logs "$MGR" 2>&1 | grep -q 'Claude Unraid Manager is 
 if raw logs "$MGR" 2>&1 | grep -q 'no Docker access'; then pass "manager without guardian: says so"; else fail "manager log: $(raw logs "$MGR" 2>&1 | tail -5)"; fi
 raw start "$GUARDIAN" >/dev/null
 for _ in $(seq 30); do raw logs "$MGR" 2>&1 | grep -q 'guardian is reachable now' && break; sleep 1; done
-if out=$(raw exec "$MGR" bash -ic 'docker ps -q >/dev/null && docker-mode' 2>&1) && [ "$(printf '%s' "$out" | tail -1)" = proxy ]; then
-  pass "exec shells find the guardian without DOCKER_HOST"
-else
-  fail "exec shell: $(printf '%s' "$out" | tail -2)"
-fi
+# A plain `docker exec` (User Scripts, cron) has no DOCKER_HOST either.
+if out=$(raw exec "$MGR" docker ps -q 2>&1); then pass "docker exec <mgr> docker ps finds the guardian"; else fail "docker exec docker ps: $out"; fi
+if out=$(raw exec "$MGR" host-status 2>&1) && [[ "$out" == *"=== BEGIN host status"* ]]; then pass "docker exec <mgr> host-status"; else fail "docker exec host-status: $(printf '%s' "$out" | tail -2)"; fi
 if raw exec "$MGR" grep -q 'through the socket proxy' /workspace/CLAUDE.md 2>/dev/null; then
   pass "CLAUDE.md rewritten once the guardian is up"
 else
@@ -311,6 +309,15 @@ raw rm -f "$MGR" >/dev/null
 out=$(raw run --rm -v "$RAW:/var/run/docker.sock" -v "$SOCKDIR:/run/guardian:ro" \
   -e DOCKER_HOST=unix:///run/guardian/docker.sock "$IMAGE" docker-mode)
 if [ "$out" = full ]; then pass "raw socket plus proxy reports full"; else fail "raw+proxy reports: $out"; fi
+# A DOCKER_HOST left on the guardian (older template) does not keep the raw
+# socket's full access from a plain `docker exec`.
+if out=$(raw run --rm -v "$RAW:/var/run/docker.sock" -v "$SOCKDIR:/run/guardian:ro" \
+     -e DOCKER_HOST=unix:///run/guardian/docker.sock --entrypoint docker "$IMAGE" inspect -f '{{.Name}}' "$TARGET" 2>&1) \
+   && [ "$out" = "/$TARGET" ]; then
+  pass "raw socket: docker inspect works despite DOCKER_HOST on the guardian"
+else
+  fail "raw socket + guardian DOCKER_HOST: $out"
+fi
 
 echo "guardian log (refused requests):"
 raw logs "$GUARDIAN" 2>&1 | grep -iE 'blocked|not allowed' | head -5 | sed 's/^/  /'

@@ -26,7 +26,9 @@ FROM debian:bookworm-slim
 COPY --from=build /claude /usr/local/bin/claude
 
 # Docker CLI only (Debian's docker.io would pull in dockerd, containerd, runc).
-COPY --from=docker:28-cli /usr/local/bin/docker /usr/local/bin/docker
+# The real CLI sits behind a small wrapper (docker-wrapper → /usr/local/bin/docker)
+# that picks the guardian or the raw socket from the mounts.
+COPY --from=docker:28-cli /usr/local/bin/docker /usr/local/libexec/docker-cli
 COPY --from=socket-proxy /socket-proxy /usr/local/bin/socket-proxy
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -43,8 +45,9 @@ COPY tmux.conf             /usr/local/share/claude-unraid-manager/tmux.conf
 COPY bashrc                /usr/local/share/claude-unraid-manager/bashrc
 RUN printf '\n' >> /etc/bash.bashrc && cat /usr/local/share/claude-unraid-manager/bashrc >> /etc/bash.bashrc
 COPY settings.json         /usr/local/share/claude-unraid-manager/settings.json
-COPY entrypoint.sh generate-claude-md.sh host boot-mode docker-mode logs claude-guard claude-session claude-settings-merge claude-login host-status guardian guardian-scan healthcheck /usr/local/bin/
-RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/generate-claude-md.sh \
+COPY docker-wrapper /usr/local/bin/docker
+COPY entrypoint.sh generate-claude-md.sh host boot-mode docker-mode docker-env logs claude-guard claude-session claude-settings-merge claude-login host-status guardian guardian-scan healthcheck /usr/local/bin/
+RUN chmod +x /usr/local/bin/docker /usr/local/bin/entrypoint.sh /usr/local/bin/generate-claude-md.sh \
              /usr/local/bin/host /usr/local/bin/boot-mode /usr/local/bin/docker-mode /usr/local/bin/logs /usr/local/bin/claude-guard \
              /usr/local/bin/claude-session /usr/local/bin/claude-settings-merge \
              /usr/local/bin/claude-login /usr/local/bin/host-status \

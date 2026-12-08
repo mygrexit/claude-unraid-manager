@@ -26,7 +26,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: shellcheck
-        run: shellcheck -s bash entrypoint.sh generate-claude-md.sh host boot-mode docker-mode logs claude-guard claude-session claude-settings-merge claude-login host-status guardian guardian-scan healthcheck bashrc host-scan.sh tests/run.sh tests/proxy-acceptance.sh
+        run: shellcheck -x -s bash entrypoint.sh generate-claude-md.sh host boot-mode docker-mode logs claude-guard claude-session claude-settings-merge claude-login host-status guardian guardian-scan healthcheck docker-env docker-wrapper bashrc host-scan.sh tests/run.sh tests/proxy-acceptance.sh
 
       # socat serves the guardian's scan socket in the tests, as in the image.
       - name: Test dependencies

@@ -52,9 +52,9 @@ fi
 # swapping the socket path for the guardian path). The guardian may start
 # after this one, so wait for its socket a while.
 GUARDIAN_DIR="${GUARDIAN_DIR:-/run/guardian}"
-if [ -z "${DOCKER_HOST:-}" ] && [ ! -S "${DOCKER_SOCK:-/var/run/docker.sock}" ] && [ -d "$GUARDIAN_DIR" ]; then
-  export DOCKER_HOST="unix://$GUARDIAN_DIR/docker.sock"
-fi
+HOST_WAS="${DOCKER_HOST:-}"
+# shellcheck source=docker-env
+. /usr/local/bin/docker-env
 DOCKER_MODE=$(docker-mode)
 case "${DOCKER_HOST:-}" in
   unix://*)
@@ -75,11 +75,9 @@ case "$DOCKER_MODE" in
       echo "Tip: a safer mode keeps the socket in a separate guardian container (Claude gets list, logs, start/stop and a host overview, not root):"
       echo "     https://github.com/mygrexit/claude-unraid-manager#switching-to-the-guardian"
     fi
-    if [ -n "${DOCKER_HOST:-}" ]; then
-      echo "Warning: DOCKER_HOST is set, but with the raw socket mounted the proxy is no boundary; using the raw socket."
-      # Everything started from here (the tmux session, Claude, host, logs)
-      # inherits this; otherwise the CLI would still go through the proxy.
-      export DOCKER_HOST="unix://${DOCKER_SOCK:-/var/run/docker.sock}"
+    # docker-env has switched a DOCKER_HOST on the guardian to the raw socket.
+    if [ -n "$HOST_WAS" ] && [ "$HOST_WAS" != "$DOCKER_HOST" ]; then
+      echo "Warning: DOCKER_HOST was set ($HOST_WAS), but with the raw socket mounted the guardian is no boundary; using the raw socket. Remove the variable from the template."
     fi
     ;;
   *) echo "Warning: no Docker access. Is the claude-unraid-manager-guardian container running?" ;;

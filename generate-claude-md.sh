@@ -17,6 +17,9 @@ SHARE="${CLAUDE_MD_SHARE:-/usr/local/share/claude-unraid-manager}"
 BASE="$SHARE/claude-md/base.md"
 SNIP="$SHARE/claude-md/snippets"
 DOCKER_SOCK="${DOCKER_SOCK:-/var/run/docker.sock}"
+# Where Docker is (guardian or raw socket), as everywhere in the container.
+# shellcheck source=docker-env
+. "$(dirname "$0")/docker-env"
 # full (raw socket), proxy (filtering socket proxy) or none; see docker-mode.
 DOCKER_MODE=$(DOCKER_SOCK="$DOCKER_SOCK" docker-mode 2>/dev/null || echo none)
 MARKER_START="## Detected Environment"

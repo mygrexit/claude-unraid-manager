@@ -27,6 +27,8 @@ if [ $# -gt 0 ]; then
   exit 64
 fi
 
+# shellcheck source=docker-env
+. "$(dirname "$0")/docker-env"
 scan=""
 case "$("$(dirname "$0")/docker-mode")" in
   full)

@@ -22,7 +22,7 @@ expect_not_contains() { if grep -qF -- "$2" "$1"; then fail "unexpected: $2"; el
 mkdir -p "$TMP/bin" "$TMP/share"
 cp -r "$ROOT/claude-md" "$TMP/share/"
 cp "$ROOT/host-scan.sh" "$TMP/share/"
-cp "$ROOT/host" "$ROOT/docker-mode" "$TMP/bin/"
+cp "$ROOT/host" "$ROOT/docker-mode" "$ROOT/docker-env" "$TMP/bin/"
 chmod +x "$TMP/bin/host" "$TMP/bin/docker-mode"
 
 cat > "$TMP/bin/docker" <<'EOF'
@@ -677,7 +677,7 @@ if [ "$(MOUNTINFO="$TMP/mountinfo-noboot" bash "$ROOT/boot-mode")" = none ]; the
 if [ "$(MOUNTINFO="$TMP/no-such-file" bash "$ROOT/boot-mode")" = unknown ]; then pass "boot-mode: unknown"; else fail "boot-mode unknown"; fi
 # host: an inherited MOUNTINFO (e.g. exported in the session shell) must not
 # skip the read-only remount. The fake docker just echoes its arguments.
-mkdir -p "$TMP/hostbin"; cp "$ROOT/host" "$ROOT/boot-mode" "$ROOT/docker-mode" "$TMP/hostbin/"
+mkdir -p "$TMP/hostbin"; cp "$ROOT/host" "$ROOT/boot-mode" "$ROOT/docker-mode" "$ROOT/docker-env" "$TMP/hostbin/"
 cat > "$TMP/hostbin/docker" <<'FAKE'
 #!/bin/sh
 echo "$@"
@@ -703,7 +703,7 @@ if [ "$status" -eq 69 ]; then pass "host: exit 69 behind the proxy"; else fail "
 case "$out" in *"socket proxy"*) pass "host: names the proxy" ;; *) fail "host: message: $out" ;; esac
 case "$out" in *"--privileged"*) fail "host: ran docker behind the proxy" ;; *) pass "host: did not call docker" ;; esac
 # Raw socket mounted, DOCKER_HOST still on the proxy: the helper must use the raw socket.
-mkdir -p "$TMP/hostbin2"; cp "$ROOT/host" "$ROOT/boot-mode" "$ROOT/docker-mode" "$TMP/hostbin2/"
+mkdir -p "$TMP/hostbin2"; cp "$ROOT/host" "$ROOT/boot-mode" "$ROOT/docker-mode" "$ROOT/docker-env" "$TMP/hostbin2/"
 # shellcheck disable=SC2016 # expands in the inner shell
 printf '#!/bin/sh\necho "DOCKER_HOST=$DOCKER_HOST"\n' > "$TMP/hostbin2/docker"
 chmod +x "$TMP/hostbin2/docker"
@@ -711,6 +711,22 @@ out=$(DOCKER_SOCK="$TMP/docker.sock" DOCKER_HOST="unix://$TMP/proxy.sock" MOUNTI
 if [ "$out" = "DOCKER_HOST=unix://$TMP/docker.sock" ]; then pass "host: raw socket used even with DOCKER_HOST on the proxy"; else fail "host DOCKER_HOST: $out"; fi
 out=$(DOCKER_SOCK="$TMP/docker.sock" DOCKER_HOST="unix://$TMP/proxy.sock" PATH="$TMP/hostbin2:$PATH" bash "$ROOT/logs" plex 2>&1)
 case "$out" in *"DOCKER_HOST=unix://$TMP/docker.sock"*) pass "logs: raw socket used with the raw socket mounted" ;; *) fail "logs DOCKER_HOST: $out" ;; esac
+
+# ── docker-env: where the Docker CLI connects ─────────────────────────────────
+echo "docker-env"
+mkdir -p "$TMP/de/guardian"
+# shellcheck disable=SC2016  # expanded by the inner sh
+de() { env -u DOCKER_HOST "$@" sh -c '. "$1"; echo "${DOCKER_HOST:-unset}"' _ "$ROOT/docker-env"; }
+out=$(de DOCKER_SOCK="$TMP/docker.sock" DOCKER_HOST=unix:///run/guardian/docker.sock GUARDIAN_DIR="$TMP/de/guardian")
+if [ "$out" = "unix://$TMP/docker.sock" ]; then pass "raw socket wins over a DOCKER_HOST on the guardian"; else fail "raw + guardian DOCKER_HOST: $out"; fi
+out=$(de DOCKER_SOCK="$TMP/docker.sock" GUARDIAN_DIR="$TMP/de/guardian")
+if [ "$out" = unset ]; then pass "raw socket, no DOCKER_HOST: left to the CLI default"; else fail "raw only: $out"; fi
+out=$(de DOCKER_SOCK="$TMP/nope" GUARDIAN_DIR="$TMP/de/guardian")
+if [ "$out" = "unix://$TMP/de/guardian/docker.sock" ]; then pass "guardian mounted: its socket"; else fail "guardian: $out"; fi
+out=$(de DOCKER_SOCK="$TMP/nope" GUARDIAN_DIR="$TMP/de/guardian" DOCKER_HOST=tcp://10.0.0.5:2375)
+if [ "$out" = tcp://10.0.0.5:2375 ]; then pass "own DOCKER_HOST kept without raw socket"; else fail "own DOCKER_HOST: $out"; fi
+out=$(de DOCKER_SOCK="$TMP/nope" GUARDIAN_DIR="$TMP/de/none")
+if [ "$out" = unset ]; then pass "nothing mounted: unchanged"; else fail "nothing: $out"; fi
 
 # ── guardian-scan and host-status ────────────────────────────────────────────
 echo "guardian-scan (the guardian's scan service)"
