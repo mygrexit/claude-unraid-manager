@@ -20,7 +20,7 @@ It gives claude-unraid-manager two things, as unix sockets in /var/run/claude-gu
 
 The rules are part of the image, not of this template; an update can change them, a template edit cannot widen them. It is privileged with the host's PID namespace only for the host scan; the Docker filter itself runs without any capabilities. No network, no timer, no disk writes.
 
-Install this first, with autostart on, then claude-unraid-manager. Without it, Claude has no Docker access unless you mount the raw socket into claude-unraid-manager (full access, see the README).</Overview>
+Install this first, with autostart on, then claude-unraid-manager. In the Docker tab, keep the guardian above claude-unraid-manager (drag it) so it starts first at boot; if it starts later, claude-unraid-manager catches up by itself. Without it, Claude has no Docker access unless you mount the raw socket into claude-unraid-manager (full access, see the README).</Overview>
   <Category>Tools:System</Category>
   <WebUI/>
   <TemplateURL/>
@@ -29,7 +29,7 @@ Install this first, with autostart on, then claude-unraid-manager. Without it, C
   <PostArgs>/usr/local/bin/guardian</PostArgs>
   <DonateText/>
   <DonateLink/>
-  <Requires>Install before claude-unraid-manager and enable autostart.</Requires>
+  <Requires>Install before claude-unraid-manager, enable autostart, and keep it above claude-unraid-manager in the Docker tab (start order).</Requires>
   <Config Name="Docker Socket" Target="/var/run/docker.sock" Default="/var/run/docker.sock" Mode="ro" Description="The real Docker socket. Only the guardian mounts it." Type="Path" Display="always" Required="true" Mask="false">/var/run/docker.sock</Config>
   <Config Name="Guardian Directory" Target="/guardian" Default="/var/run/claude-guardian" Mode="rw" Description="Where the two sockets are created (RAM, recreated on every start). claude-unraid-manager mounts the same host directory read-only." Type="Path" Display="always" Required="true" Mask="false">/var/run/claude-guardian</Config>
   <Config Name="Scan interval" Target="HOST_SCAN_MIN_INTERVAL" Default="60" Mode="" Description="Seconds: when Claude asks for a host scan, a scan younger than this is reused instead of scanning again." Type="Variable" Display="advanced" Required="false" Mask="false">60</Config>

@@ -260,6 +260,12 @@ expect_not_contains "$TMP/CLAUDE.md" "under **Shares** above"
 expect_not_contains "$TMP/CLAUDE.md" "and the Docker socket"
 expect_contains "$TMP/CLAUDE.md" "| \`/photos\` | read-write |"
 expect_contains "$TMP/CLAUDE.md" "## Custom"
+expect_not_contains "$TMP/CLAUDE.md" "rewritten as soon as it is reachable"
+if [ -z "$(find "$TMP" -maxdepth 1 -name 'CLAUDE.md.tmp.*')" ]; then pass "written in place atomically, no temp file left"; else fail "temp file left"; fi
+# The guardian not (yet) up: say it may come later, and how to check.
+DOCKER_SOCK_OVERRIDE="$TMP/does-not-exist" DOCKER_HOST="unix://$TMP/no-guardian/docker.sock" GUARDIAN_DIR="$TMP/no-guardian" HOST_SCAN_START_WAIT=1 run_generator
+expect_contains "$TMP/CLAUDE.md" "No Docker access"
+expect_contains "$TMP/CLAUDE.md" "rewritten as soon as it is reachable"
 
 # ── Scanner: behind the guardian ─────────────────────────────────────────────
 echo "scanner: behind the guardian"

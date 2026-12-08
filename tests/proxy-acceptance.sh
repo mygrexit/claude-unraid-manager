@@ -46,7 +46,7 @@ proxy() {
 }
 
 cleanup() {
-  raw rm -f "$GUARDIAN" "$TARGET" >/dev/null 2>&1
+  raw rm -f "$GUARDIAN" "$TARGET" cum-acc-manager >/dev/null 2>&1
   raw volume rm cum-acc-vol >/dev/null 2>&1
   raw network rm cum-acc-net >/dev/null 2>&1
   rm -rf "$SOCKDIR"
@@ -283,6 +283,23 @@ done
 if [ "$(raw inspect -f '{{.RestartCount}}' "$GUARDIAN")" -ge 1 ]; then pass "guardian restarted after its filter died"; else fail "guardian not restarted: $(raw inspect -f '{{.State.Status}}' "$GUARDIAN")"; fi
 for _ in $(seq 20); do proxy version >/dev/null 2>&1 && break; sleep 1; done
 if proxy version >/dev/null 2>&1; then pass "Docker API back after the restart"; else fail "Docker API not back"; fi
+
+# ── Guardian later than the manager (boot order) ─────────────────────────────
+echo "guardian starts after the manager"
+MGR=cum-acc-manager
+raw stop "$GUARDIAN" >/dev/null
+raw run -d --name "$MGR" -v "$SOCKDIR:/run/guardian:ro" \
+  -e DOCKER_HOST=unix:///run/guardian/docker.sock -e REMOTE_CONTROL_NAME=off "$IMAGE" >/dev/null
+for _ in $(seq 90); do raw logs "$MGR" 2>&1 | grep -q 'Claude Unraid Manager is running' && break; sleep 1; done
+if raw logs "$MGR" 2>&1 | grep -q 'no Docker access'; then pass "manager without guardian: says so"; else fail "manager log: $(raw logs "$MGR" 2>&1 | tail -5)"; fi
+raw start "$GUARDIAN" >/dev/null
+for _ in $(seq 30); do raw logs "$MGR" 2>&1 | grep -q 'guardian is reachable now' && break; sleep 1; done
+if raw exec "$MGR" grep -q 'through the socket proxy' /workspace/CLAUDE.md 2>/dev/null; then
+  pass "CLAUDE.md rewritten once the guardian is up"
+else
+  fail "CLAUDE.md not rewritten: $(raw logs "$MGR" 2>&1 | tail -5)"
+fi
+raw rm -f "$MGR" >/dev/null
 
 # With the raw socket mounted as well, the proxy is no boundary; say so.
 out=$(raw run --rm -v "$RAW:/var/run/docker.sock" -v "$SOCKDIR:/run/guardian:ro" \

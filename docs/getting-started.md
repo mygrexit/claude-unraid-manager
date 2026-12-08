@@ -42,6 +42,11 @@ Read the files before applying them. Then Docker tab → **Add Container**:
    *Guardian*). It is privileged because the scan reads the host's own state.
 2. *claude-unraid-manager* (next step).
 
+Unraid starts containers at boot in the order of the Docker tab and puts a
+new one at the end. Drag the guardian **above** claude-unraid-manager so it
+starts first. If it ever starts later, claude-unraid-manager waits up to a
+minute and then catches up by itself as soon as the guardian is there.
+
 Unraid stores the templates on the flash drive, as it does for every
 container; nothing else is written there.
 

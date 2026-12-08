@@ -192,7 +192,10 @@ interfaces.
 
 **Robustness:** if the filter or the scan service stops, the guardian exits
 and Docker restarts it (`--restart unless-stopped`); a healthcheck watches
-both sockets.
+both sockets. At boot Unraid starts containers in the Docker tab's order, so
+keep the guardian above claude-unraid-manager. If it comes up later anyway,
+claude-unraid-manager waits up to a minute at start, then starts Claude and
+rewrites `CLAUDE.md` as soon as the guardian is reachable.
 
 **Tested:** `tests/proxy-acceptance.sh` starts the guardian exactly as its
 template defines it and, against a real Docker daemon in CI, checks every

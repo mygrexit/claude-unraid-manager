@@ -7,7 +7,12 @@
 # exercised outside the container (see tests/run.sh).
 set -euo pipefail
 
-DEST="${CLAUDE_MD_DEST:-/workspace/CLAUDE.md}"
+DEST_FINAL="${CLAUDE_MD_DEST:-/workspace/CLAUDE.md}"
+# Written next to it and moved into place at the end: the file can be
+# refreshed while Claude runs (see the entrypoint), and Claude must never
+# read half of it.
+DEST="$DEST_FINAL.tmp.$$"
+trap 'rm -f "$DEST"' EXIT
 SHARE="${CLAUDE_MD_SHARE:-/usr/local/share/claude-unraid-manager}"
 BASE="$SHARE/claude-md/base.md"
 SNIP="$SHARE/claude-md/snippets"
@@ -19,8 +24,8 @@ MARKER_CUSTOM="## Custom"
 
 # ── Preserve user's custom section if it exists ──────────────────────────────
 CUSTOM_SECTION=""
-if [ -f "$DEST" ] && grep -q "^$MARKER_CUSTOM" "$DEST"; then
-  CUSTOM_SECTION=$(sed -n "/^$MARKER_CUSTOM/,\$p" "$DEST")
+if [ -f "$DEST_FINAL" ] && grep -q "^$MARKER_CUSTOM" "$DEST_FINAL"; then
+  CUSTOM_SECTION=$(sed -n "/^$MARKER_CUSTOM/,\$p" "$DEST_FINAL")
 fi
 
 # ── Write the base rules ────────────────────────────────────────────────────
@@ -308,6 +313,10 @@ list_containers() {
   else
     echo "**No Docker access.** Cannot see containers or scan the host."
     echo "Expected: the claude-unraid-manager-guardian container running, and its directory mounted at \`$GUARDIAN_DIR\` (see the template). Tell the user to check the guardian in the Docker tab."
+    if [ -n "${DOCKER_HOST:-}" ]; then
+      echo ""
+      echo "_This was the state when this file was written. If the guardian starts later (at boot it may start after this container), this section is rewritten as soon as it is reachable. Before telling the user Docker is unavailable, run \`docker ps\`: if it works, the guardian is up; use \`host-status\` for the host._"
+    fi
     echo ""
   fi
 
@@ -420,4 +429,5 @@ They will be preserved when the container restarts.
 EOF
 fi
 
-echo "CLAUDE.md generated at $DEST"
+mv -f "$DEST" "$DEST_FINAL"
+echo "CLAUDE.md generated at $DEST_FINAL"

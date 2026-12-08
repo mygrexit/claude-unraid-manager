@@ -65,7 +65,7 @@ if [ "$keep" = false ]; then
   if { echo "::SCAN_AT::$now"; timeout -k 5 "$TIMEOUT" "${ENTER[@]}" sh -c "$(cat "$SCRIPT")" 9>&-; } > "$tmp" 2>/dev/null \
      && grep -q '^::HOSTNAME::.' "$tmp"; then
     mv -f "$tmp" "$CACHE/scan.txt"
-    echo "guardian-scan: scan written ($(wc -l < "$CACHE/scan.txt") lines, request: $req)" >&2
+    echo "guardian-scan: scan written ($(grep -c '^::' "$CACHE/scan.txt") entries, request: $req)" >&2
   else
     rm -f "$tmp"
     echo "guardian-scan: scan failed or took over ${TIMEOUT} s (is the guardian privileged with --pid=host?)" >&2

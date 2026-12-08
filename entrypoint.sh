@@ -89,6 +89,19 @@ fi
 # ── Generate / refresh CLAUDE.md ─────────────────────────────────────────────
 /usr/local/bin/generate-claude-md.sh
 
+# The guardian may come up later (boot order, a restart). Then rewrite
+# CLAUDE.md once it is reachable, so it does not keep saying "no Docker
+# access". Checking for a socket file in RAM every 5 s costs nothing and
+# touches no disk.
+if [ "$DOCKER_MODE" = none ]; then
+  case "${DOCKER_HOST:-}" in
+    unix://*)
+      ( while [ "$(docker-mode)" = none ]; do sleep 5; done
+        echo "Docker: the guardian is reachable now; CLAUDE.md refreshed."
+        /usr/local/bin/generate-claude-md.sh >/dev/null ) & ;;
+  esac
+fi
+
 # ── Build the claude launch arguments ────────────────────────────────────────
 ARGS=()
 [ "$CONTINUE" = "true" ] && ARGS+=(--continue)
