@@ -121,22 +121,22 @@ DOCKER_HOSTY="(--privileged|--pid[= ]host|--net(work)?[= ]host|--ipc[= ]host|--u
 # starts a container binding /boot is covered by the host-level-access rule.
 FLASH_TOUCH="(>>?[[:space:]]*${Q}${FLASH}|${B}${WRITE_VERBS}[[:space:]]+[^;&|]*${Q}${FLASH}|${B}plugin[[:space:]]+(install|remove|update)${T})"
 ask_rules=(
-  "downloads and runs code from the network|((curl|wget)[^|;&]*\|[[:space:]]*(sudo[[:space:]]+)?${SH}${T}|${SH}[[:space:]]+-c[[:space:]]+${Q}\\\$\((curl|wget)|<\((curl|wget))"
-  "decodes and runs hidden code|base64[[:space:]]+(-d|--decode)[^|;&]*\|[[:space:]]*(sudo[[:space:]]+)?${SH}${T}"
-  "reaches the network (possible data exfiltration)|(${NET_CALL}|${B}${RSYNC_REMOTE})"
-  "starts a container with host-level access|${B}docker[[:space:]]+(run|create)[^;&|]*${DOCKER_HOSTY}"
-  "deletes container data|(${B}docker[[:space:]]+(rm|rmi|system[[:space:]]+prune|(volume|image|container|network)[[:space:]]+(rm|prune))${T}|${B}docker[[:space:]]+compose[[:space:]]+down[^;&|]*[[:space:]](-v|--volumes)${T})"
-  "destroys storage snapshots or datasets|(${B}zfs[[:space:]]+(destroy|rollback)${T}|${B}btrfs[[:space:]]+subvolume[[:space:]]+delete${T})"
-  "changes mounts or namespaces (could undo the read-only boot drive)|${INVOKE}(mount|umount|nsenter|unshare|chroot)${T}"
-  "starts or restarts a host service (it would keep the helper's read-only view of /boot)|${INVOKE}(etc/rc\.d/rc\.[^[:space:]]+|service|systemctl|rc\.[[:alnum:].-]+)${T}"
-  "hands work to a host daemon (cron, at and emhttpd run outside the read-only view of /boot)|(${INVOKE}(crontab([[:space:]]+-u[[:space:]]+[^-[:space:]][^[:space:]]*)?([[:space:]]+(-[^lu[:space:]]|-l[^[:space:]]|[^-[:space:]]|-${T})|[[:space:]]*([;&|<>)\"']|$))|at[[:space:]]+(-|now|noon|midnight|teatime|tomorrow|next|[0-9]{1,2}(:[0-9]{2}|[[:space:]]*[ap]m))|batch([[:space:]]+-|[[:space:]]*([;&|<>)\"']|$))|emcmd${T})|(>>?[[:space:]]*|${B}${WRITE_VERBS}[[:space:]]+[^;&|]*)${Q}/(etc/cron|var/spool/cron))"
+  "downloads a program from the internet and runs it right away, unseen. Approve only if you know and trust the source|((curl|wget)[^|;&]*\|[[:space:]]*(sudo[[:space:]]+)?${SH}${T}|${SH}[[:space:]]+-c[[:space:]]+${Q}\\\$\((curl|wget)|<\((curl|wget))"
+  "runs code hidden in encoded form, so nobody can read what it does first. Deny it unless you know exactly where it came from|base64[[:space:]]+(-d|--decode)[^|;&]*\|[[:space:]]*(sudo[[:space:]]+)?${SH}${T}"
+  "connects to another computer, the internet or a network share, possibly one on this server. Check where it connects and what it sends or writes there: data could leave the server, or files could be written past this container's protections|(${NET_CALL}|${B}${RSYNC_REMOTE})"
+  "starts a container with elevated access to the host (host network or processes, extra privileges, host files or the Docker socket; up to full root). Approve only if you know why it needs that|${B}docker[[:space:]]+(run|create)[^;&|]*${DOCKER_HOSTY}"
+  "deletes Docker containers, images, networks or volumes. Data in a deleted volume is gone for good; check the names|(${B}docker[[:space:]]+(rm|rmi|system[[:space:]]+prune|(volume|image|container|network)[[:space:]]+(rm|prune))${T}|${B}docker[[:space:]]+compose[[:space:]]+down[^;&|]*[[:space:]](-v|--volumes)${T})"
+  "deletes or rolls back a ZFS/btrfs snapshot or dataset. The data in it, or everything newer than the snapshot, is lost|(${B}zfs[[:space:]]+(destroy|rollback)${T}|${B}btrfs[[:space:]]+subvolume[[:space:]]+delete${T})"
+  "changes mounts or namespaces. This can lift protections set up for this container, such as a read-only flash drive|${INVOKE}(mount|umount|nsenter|unshare|chroot)${T}"
+  "controls an Unraid service from here. A service started this way can keep this container's restrictions, such as a read-only flash drive; better use the Unraid GUI|${INVOKE}(etc/rc\.d/rc\.[^[:space:]]+|service|systemctl|rc\.[[:alnum:].-]+)${T}"
+  "hands work to a host service that runs it outside this container (cron, at, or emcmd for the Unraid web interface). That work is not bound by this container's protections, such as a read-only flash drive|(${INVOKE}(crontab([[:space:]]+-u[[:space:]]+[^-[:space:]][^[:space:]]*)?([[:space:]]+(-[^lu[:space:]]|-l[^[:space:]]|[^-[:space:]]|-${T})|[[:space:]]*([;&|<>)\"']|$))|at[[:space:]]+(-|now|noon|midnight|teatime|tomorrow|next|[0-9]{1,2}(:[0-9]{2}|[[:space:]]*[ap]m))|batch([[:space:]]+-|[[:space:]]*([;&|<>)\"']|$))|emcmd${T})|(>>?[[:space:]]*|${B}${WRITE_VERBS}[[:space:]]+[^;&|]*)${Q}/(etc/cron|var/spool/cron))"
 )
 
 for rule in "${ask_rules[@]}"; do
   label=${rule%%|*}
   regex=${rule#*|}
   if printf '%s\n' "$norm" | grep -Eq -- "$regex"; then
-    jq -cn --arg reason "claude-guard: $label. Review this command before approving." \
+    jq -cn --arg reason "claude-guard: $label." \
       '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: $reason}}'
     exit 0
   fi
@@ -145,7 +145,7 @@ done
 # Last, so that a more specific reason (network, deletion) wins over this one.
 # The mount check runs only for commands that mention the flash drive.
 if printf '%s\n' "$norm" | grep -Eq -- "$FLASH_TOUCH" && [ "$("$(dirname "$0")/boot-mode")" = "rw" ]; then
-  jq -cn --arg reason "claude-guard: touches the Unraid flash drive, which is mounted read-write. Review this command before approving." \
+  jq -cn --arg reason "claude-guard: works with files on the Unraid flash drive, where the server's configuration lives. A wrong change there can stop Unraid from booting properly; check the path and whether anything is written." \
     '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: $reason}}'
   exit 0
 fi

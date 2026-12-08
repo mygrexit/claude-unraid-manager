@@ -77,7 +77,7 @@ The `## Custom` section at the bottom of the generated `CLAUDE.md` is yours. Add
 | `TMUX_SESSION` | `main` | tmux session name |
 | `REMOTE_CONTROL_NAME` | hostname | Name shown in the Claude app; `off` disables Remote Control |
 | `CONTINUE` | `true` | Resume last conversation on start |
-| `CLAUDE_LANG` | *(empty)* | Response language (e.g. `de`, `fr`, `es`). Empty = English |
+| `CLAUDE_LANG` | *(empty)* | Language for answers and for the descriptions in permission prompts (e.g. `de`, `fr`, `es`). Empty = English |
 | `ANTHROPIC_API_KEY` | *(empty)* | Optional. Bill usage to a Claude Console API key instead of logging in. Disables Remote Control |
 | `HOST_HELPER_IMAGE` | `alpine:3.21` | Full mode only: image for the helper container behind `host`. Pulled on start |
 

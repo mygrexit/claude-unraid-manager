@@ -184,17 +184,20 @@ containers, VMs and plugins. Good first prompts:
 
 Read-only commands (`docker ps`, `logs <container>`, `host zpool status`,
 ...) run without asking. Anything else shows a **permission prompt** first: the exact
-command, and the choice to allow once, allow always, or deny. That prompt is
-your main safety control. Read it. The footer of the screen shows the current
-mode; it should say *manual*. `Shift+Tab` cycles modes, and *auto mode* hands
+command, a short description of what it does, and the choice to allow once,
+allow always, or deny. That prompt is your main safety control. Read it.
+Claude is told to write the description in plain words: what changes, what
+you will notice, and whether it can be undone. If the description and the
+command do not seem to match, deny and ask. The footer of the screen shows
+the current mode; it should say *manual*. `Shift+Tab` cycles modes, and *auto mode* hands
 those decisions to a classifier instead of you.
 
 A few commands (formatting disks, `rm -rf` on a share root, writing to a block
 device) are blocked by a guard hook even if you say yes; if you really want one
 of those, do it yourself from the Unraid terminal. Some prompts carry an
-extra line starting with `claude-guard:` (for example *downloads and runs
-code from the network*). That is the guard telling you why this command
-deserves a second look; it appears in every permission mode. If a command
+extra line starting with `claude-guard:` (for example *downloads a program
+from the internet and runs it right away, unseen*). That is the guard telling
+you why this command deserves a second look; it appears in every permission mode. If a command
 like that came out of a container log or a file Claude just read, be
 suspicious: that is exactly how an attacker would try to use Claude.
 

@@ -161,9 +161,10 @@ Three independent layers, in order of how much you should rely on them:
    changes, service restarts, cron/`at` entries and `emcmd` made through
    `host` (all would run outside the read-only view), `docker rm`/`prune`,
    `zfs destroy`/`rollback`. In Manual mode you would
-   have been asked anyway; the gain is the `claude-guard:` line telling you
-   why to look twice. In auto mode it takes these commands away from the
-   classifier and back to you. The guard matches text: a command built from
+   have been asked anyway; the gain is the `claude-guard:` line telling you,
+   in plain words, what this class of command does and what to check. In
+   auto mode it takes these commands away from the classifier and back to
+   you. The guard matches text: a command built from
    shell variables, written to a script first, or obfuscated beyond simple
    quoting is outside its reach. It catches mistakes, not a determined
    bypass.
@@ -172,7 +173,10 @@ Three independent layers, in order of how much you should rely on them:
    "Always confirm before destructive operations" means Claude is told to ask
    *you* in the chat before proposing the command. Like any instruction to a
    language model, this holds most of the time, not all of the time; that is
-   why it is the layer to rely on least.
+   why it is the layer to rely on least. The same goes for the description
+   in each permission prompt: Claude is told to say there, in plain words,
+   what the command changes and whether it can be undone, but Claude writes
+   that text itself. What runs is the command shown above it.
 
 All of this lives in `~/.claude/settings.json` inside the persisted home
 directory and can be edited. It protects against mistakes, not against a
