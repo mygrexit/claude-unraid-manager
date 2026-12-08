@@ -24,7 +24,8 @@ read -r -a ENTER <<< "${HOST_SCAN_ENTER:-nsenter -t 1 -m -u -i -n -p --}"
 last=$(sed -n 's/^::SCAN_AT:://p' "$OUT/scan.txt" 2>/dev/null | head -1)
 case "$last" in ''|*[!0-9]*) last=0 ;; esac
 now=$(date +%s)
-if [ $(( now - last )) -lt "$MIN_INTERVAL" ]; then
+# A scan from the future (clock set back since) counts as stale.
+if [ "$last" -le "$now" ] && [ $(( now - last )) -lt "$MIN_INTERVAL" ]; then
   echo "host-scan: last scan is $(( now - last )) s old, kept."
   exit 0
 fi

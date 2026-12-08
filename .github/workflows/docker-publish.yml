@@ -6,10 +6,18 @@ on:
     tags: ['v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      publish_test_image:
+        description: 'From a feature branch: also push ghcr.io/…:test-<branch> for testing on Unraid'
+        type: boolean
+        default: false
 
 env:
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository }}
+  # Releases push from v* tags. A manual run from a feature branch can push a
+  # test-<branch> image (never from main, never beta or latest).
+  PUSH: ${{ startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_test_image && startsWith(github.ref, 'refs/heads/') && github.ref != 'refs/heads/main') }}
 
 jobs:
   test:
@@ -36,7 +44,7 @@ jobs:
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: env.PUSH == 'true'
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -52,6 +60,7 @@ jobs:
             type=semver,pattern={{major}}.{{minor}}
             type=raw,value=beta,enable=${{ contains(github.ref, '-beta') }}
             type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') && !contains(github.ref, '-') }}
+            type=ref,event=branch,prefix=test-,enable=${{ env.PUSH == 'true' && startsWith(github.ref, 'refs/heads/') }}
 
       # Build once into the local daemon and make sure the image actually runs
       # (native claude binary present, helper scripts executable).
@@ -95,7 +104,7 @@ jobs:
         with:
           context: .
           platforms: linux/amd64
-          push: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          push: ${{ env.PUSH == 'true' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha

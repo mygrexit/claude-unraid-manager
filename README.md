@@ -87,7 +87,7 @@ Step by step, including console, login and phone:
 5. Optional: a `claude-unraid` command in the Unraid terminal,
    two lines in `/boot/config/go` (see [A host command](#a-host-command)).
 
-The image is `ghcr.io/mygrexit/claude-unraid-manager:beta`.
+The image is `ghcr.io/mygrexit/claude-unraid-manager:beta`. On this test branch the templates use `:test-feat-socket-proxy`, built from the branch by a manual CI run (*Build and push Docker image* → *Run workflow* → branch `feat/socket-proxy`, *publish test image* on).
 
 To build the image yourself instead, see
 [Building and Testing Locally](#building-and-testing-locally).
@@ -151,7 +151,9 @@ pinned by digest, configured entirely by `unraid-template-socket-proxy.xml`:
   where passwords and API keys live). `docker logs` inspects first, so the
   `logs` helper asks the logs endpoint directly in this mode.
   Regexes are anchored by the proxy; container IDs must start with a letter or
-  digit, so `..` path segments cannot match.
+  digit, so `..` path segments cannot match. Versioned paths are accepted
+  only from API 1.24 on: older API versions let `POST …/start` carry a
+  HostConfig (mounts, privileges) for the existing container.
 - **Reachability:** `--network none`. It serves the filtered API as a unix
   socket in `/var/run/claude-docker-proxy` on the host (RAM, recreated each
   start, mode 0600). Only claude-unraid-manager mounts that directory, read-only.

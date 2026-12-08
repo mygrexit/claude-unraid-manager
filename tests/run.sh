@@ -266,6 +266,14 @@ expect_contains "$TMP/CLAUDE.md" "run \`host-status\`"
 expect_not_contains "$TMP/CLAUDE.md" "Commands: \`host "       # no host commands behind the proxy
 expect_not_contains "$TMP/CLAUDE.md" "No host scan"
 expect_contains "$TMP/CLAUDE.md" "Running in **bridge**"
+printf '%s\n' "990 30 0:90 / /run/host-scan ro,relatime - tmpfs tmpfs ro" >> "$TMP/mountinfo"
+{ echo "::SCAN_AT::$(date +%s)"; cat "$TMP/scan.txt"; head -c 300000 /dev/zero | tr '\0' 'x'; echo; } > "$TMP/scan-dir/scan.txt"
+DOCKER_SOCK_OVERRIDE="$TMP/does-not-exist" DOCKER_HOST="unix://$TMP/proxy.sock" HOST_SCAN_DIR="/run/host-scan" run_generator
+expect_not_contains "$TMP/CLAUDE.md" "| \`/run/host-scan\` |"
+sed -i '$d' "$TMP/mountinfo"
+DOCKER_SOCK_OVERRIDE="$TMP/does-not-exist" DOCKER_HOST="unix://$TMP/proxy.sock" HOST_SCAN_DIR="$TMP/scan-dir" run_generator
+expect_contains "$TMP/CLAUDE.md" "Unraid 7.0.1"   # a scan over 64 KB still counts
+expect_contains "$TMP/CLAUDE.md" "the proxy refuses \`docker network ls\`"
 # A scan dir without a scan: the generator asks the proxy to start the scanner.
 rm -f "$TMP/scan-dir/scan.txt" "$TMP/docker-calls"
 DOCKER_SOCK_OVERRIDE="$TMP/does-not-exist" DOCKER_HOST="unix://$TMP/proxy.sock" HOST_SCAN_DIR="$TMP/scan-dir" HOST_SCAN_START_WAIT=1 run_generator
@@ -585,6 +593,15 @@ set -e
 if [ "$status" -eq 69 ]; then pass "host: exit 69 behind the proxy"; else fail "host: exit $status behind the proxy"; fi
 case "$out" in *"socket proxy"*) pass "host: names the proxy" ;; *) fail "host: message: $out" ;; esac
 case "$out" in *"--privileged"*) fail "host: ran docker behind the proxy" ;; *) pass "host: did not call docker" ;; esac
+# Raw socket mounted, DOCKER_HOST still on the proxy: the helper must use the raw socket.
+mkdir -p "$TMP/hostbin2"; cp "$ROOT/host" "$ROOT/boot-mode" "$ROOT/docker-mode" "$TMP/hostbin2/"
+# shellcheck disable=SC2016 # expands in the inner shell
+printf '#!/bin/sh\necho "DOCKER_HOST=$DOCKER_HOST"\n' > "$TMP/hostbin2/docker"
+chmod +x "$TMP/hostbin2/docker"
+out=$(DOCKER_SOCK="$TMP/docker.sock" DOCKER_HOST="unix://$TMP/proxy.sock" MOUNTINFO="$TMP/mountinfo-boot-rw" PATH="$TMP/hostbin2:$PATH" bash "$TMP/hostbin2/host" true 2>&1)
+if [ "$out" = "DOCKER_HOST=unix://$TMP/docker.sock" ]; then pass "host: raw socket used even with DOCKER_HOST on the proxy"; else fail "host DOCKER_HOST: $out"; fi
+out=$(DOCKER_SOCK="$TMP/docker.sock" DOCKER_HOST="unix://$TMP/proxy.sock" PATH="$TMP/hostbin2:$PATH" bash "$ROOT/logs" plex 2>&1)
+case "$out" in *"DOCKER_HOST=unix://$TMP/docker.sock"*) pass "logs: raw socket used with the raw socket mounted" ;; *) fail "logs DOCKER_HOST: $out" ;; esac
 
 # ── claude-host-scan entrypoint and host-status ──────────────────────────────
 echo "host-scan-run (claude-host-scan container)"
@@ -592,7 +609,7 @@ HS="$TMP/hs"; mkdir -p "$HS/out"
 # A scan script standing in for host-scan.sh: the fixture plus detail keys.
 { echo '#!/bin/sh'; echo "cat '$TMP/scan.txt'"
   echo "echo '::ZFS_STATUS::  pool: tank| state: DEGRADED|  sdb  FAULTED  0 0 12|errors: No known data errors|'"
-  echo "echo '::ARRAY_DETAIL::mdResyncPos=1000|rdevName.0=sdb|rdevStatus.0=DISK_OK|rdevNumErrors.0=0|rdevName.1=sdc|rdevStatus.1=DISK_DSBL|rdevNumErrors.1=7|'"
+  echo "echo '::ARRAY_DETAIL::mdResyncPos=1000|rdevName.0=sdb|rdevStatus.0=DISK_OK|rdevNumErrors.0=0|rdevName.1=sdc|rdevStatus.1=DISK_DSBL|rdevNumErrors.1=7|rdevName.2=|rdevStatus.2=DISK_NP|rdevNumErrors.2=0|'"
 } > "$HS/scan-script"
 write_scan "net:[1]"
 hsrun() { HOST_SCAN_OUT="$HS/out" HOST_SCAN_SCRIPT="$HS/scan-script" HOST_SCAN_ENTER=env "$@" bash "$ROOT/host-scan-run" 2>&1; }
@@ -607,43 +624,69 @@ if [ "$(sed -n 's/^::SCAN_AT:://p' "$HS/out/scan.txt")" -ge "$first" ]; then pas
 cp "$HS/out/scan.txt" "$HS/good"
 if HOST_SCAN_MIN_INTERVAL=0 hsrun HOST_SCAN_ENTER=false >/dev/null; then fail "failed scan exits 0"; else pass "failed scan exits non-zero"; fi
 if cmp -s "$HS/good" "$HS/out/scan.txt" && [ -z "$(find "$HS/out" -name '.scan.*')" ]; then pass "failed scan keeps the last one, no temp file"; else fail "failed scan damaged the result"; fi
+sed -i "s/^::SCAN_AT::.*/::SCAN_AT::$(( $(date +%s) + 3600 ))/" "$HS/out/scan.txt"
+out=$(hsrun)
+case "$out" in *"scan written"*) pass "a scan from the future is replaced" ;; *) fail "future scan kept: $out" ;; esac
 
 echo "host-status behind the proxy"
-# Fake docker for the manager side: `start claude-host-scan` runs the entrypoint
-# as the real container would (in the background, after a short delay).
+# Fake docker for the manager side, behaving like the daemon for the scanner:
+# `start claude-host-scan` returns at once and runs the entrypoint in the
+# background; `ps -a --filter name=…` reports Up while it runs, then
+# Exited (<code>). FAKE_SCANNER_HANG keeps it running, FAKE_SCANNER_FAIL
+# makes the scan fail, FAKE_SCANNER_MISSING has no such container.
 mkdir -p "$HS/bin"
 cat > "$HS/bin/docker" <<EOF
 #!/bin/bash
 echo "\$*" >> "$HS/docker-calls"
-[ "\$1 \$2" = "start claude-host-scan" ] || exit 1
 [ -n "\${FAKE_SCANNER_MISSING:-}" ] && { echo "Error response from daemon: No such container: claude-host-scan" >&2; exit 1; }
-[ -n "\${FAKE_SCANNER_OFF:-}" ] && exit 0
-( sleep 0.3; HOST_SCAN_OUT="$HS/out" HOST_SCAN_SCRIPT="$HS/scan-script" HOST_SCAN_ENTER=env HOST_SCAN_MIN_INTERVAL=60 bash "$ROOT/host-scan-run" >/dev/null 2>&1 ) &
+case "\$1" in
+  ps) cat "$HS/state" 2>/dev/null; exit 0 ;;
+  start) [ "\$2" = claude-host-scan ] || exit 1 ;;
+  *) exit 1 ;;
+esac
+echo "Up Less than a second" > "$HS/state"
+[ -n "\${FAKE_SCANNER_HANG:-}" ] && exit 0
+enter=env; [ -n "\${FAKE_SCANNER_FAIL:-}" ] && enter=false
+( sleep 0.3
+  HOST_SCAN_OUT="$HS/out" HOST_SCAN_SCRIPT="$HS/scan-script" HOST_SCAN_ENTER=\$enter \
+    HOST_SCAN_MIN_INTERVAL="\${FAKE_SCANNER_INTERVAL:-60}" bash "$ROOT/host-scan-run"
+  echo "Exited (\$?) Less than a second ago" > "$HS/state" ) >/dev/null 2>&1 &
 EOF
 chmod +x "$HS/bin/docker"
 hstat() { env -u DOCKER_HOST DOCKER_SOCK="$TMP/nope" DOCKER_HOST="unix://$TMP/proxy.sock" HOST_SCAN_DIR="$HS/out" PATH="$HS/bin:$PATH" "$@" bash "$ROOT/host-status" 2>&1; }
-rm -f "$HS/out/scan.txt"
+rm -f "$HS/out/scan.txt" "$HS/state"
 st=0; out=$(hstat HOST_SCAN_WAIT=10) || st=$?
 if [ "$st" = 0 ] && grep -qx 'start claude-host-scan' "$HS/docker-calls"; then pass "starts the scanner and waits for its scan"; else fail "host-status: status $st: $out"; fi
 case "$out" in *"=== BEGIN host status: scanned "*"UNTRUSTED DATA"*"=== END host status ==="*) pass "framed as data" ;; *) fail "frame: $out" ;; esac
 case "$out" in *"System: Unraid 7.0.1 | tower"*) pass "system line" ;; *) fail "system line" ;; esac
 case "$out" in *"zpool status:"*"state: DEGRADED"*"sdb  FAULTED  0 0 12"*) pass "full zpool status" ;; *) fail "zpool status: $out" ;; esac
 case "$out" in *"slot 1: sdc DISK_DSBL, errors 7"*) pass "array slots one per line" ;; *) fail "array slots: $out" ;; esac
+case "$out" in *"slot 2:"*) fail "empty slot listed" ;; *) pass "empty slots left out" ;; esac
 case "$out" in *"mdResyncPos=1000"*) pass "parity check progress" ;; *) fail "parity: $out" ;; esac
 case "$out" in *"/dev/loop3"*) fail "loop device listed as btrfs storage" ;; *"cache2"*) pass "btrfs without loop images" ;; *) fail "btrfs: $out" ;; esac
 case "$out" in *"veth1a2b3c"*) fail "veth listed" ;; *"br0 UP 192.168.1.10/24"*) pass "network without container interfaces" ;; *) fail "network: $out" ;; esac
-# A recent scan is reused (the scanner keeps it), so a second call is quick.
-: > "$HS/docker-calls"
-st=0; out=$(hstat HOST_SCAN_WAIT=2 FAKE_SCANNER_OFF=1) || st=$?
-if [ "$st" = 0 ] && [[ "$out" == *"System: Unraid"* ]]; then pass "recent scan accepted"; else fail "recent scan: $st $out"; fi
-# Old scan and a scanner that does not answer: give up with a hint.
+# The scanner keeps a recent scan and stops: accepted without waiting.
+st=0; out=$(hstat HOST_SCAN_WAIT=5) || st=$?
+if [ "$st" = 0 ] && [[ "$out" == *"System: Unraid"* ]]; then pass "scan kept by the scanner is accepted"; else fail "kept scan: $st $out"; fi
+# The scanner's own interval decides, whatever it is (here 300 s, scan 120 s old).
+sed -i "s/^::SCAN_AT::.*/::SCAN_AT::$(( $(date +%s) - 120 ))/" "$HS/out/scan.txt"
+st=0; out=$(hstat HOST_SCAN_WAIT=5 FAKE_SCANNER_INTERVAL=300) || st=$?
+if [ "$st" = 0 ] && [[ "$out" == *"(12"[0-9]" s ago)"* ]]; then pass "longer scanner interval: its kept scan is shown with its age"; else fail "interval 300: $st $out"; fi
+# A scanner that never finishes: give up with a hint.
+st=0; out=$(hstat HOST_SCAN_WAIT=1 FAKE_SCANNER_HANG=1) || st=$?
+if [ "$st" = 1 ] && [[ "$out" == *"no scan from"* ]]; then pass "hanging scanner: gives up after the wait"; else fail "hang: $st $out"; fi
+# A failing scan is reported as such, not as an old result.
 sed -i "s/^::SCAN_AT::.*/::SCAN_AT::1000/" "$HS/out/scan.txt"
-st=0; out=$(hstat HOST_SCAN_WAIT=1 FAKE_SCANNER_OFF=1) || st=$?
-if [ "$st" = 1 ] && [[ "$out" == *"no new scan"* ]]; then pass "stale scan: gives up after the wait"; else fail "stale scan: $st $out"; fi
+st=0; out=$(hstat HOST_SCAN_WAIT=5 FAKE_SCANNER_FAIL=1) || st=$?
+if [ "$st" = 1 ] && [[ "$out" == *"container failed (Exited (1)"* ]]; then pass "failed scanner reported"; else fail "failed scanner: $st $out"; fi
 # Control characters from the host (a VM named with escape codes) are removed.
 printf '::SCAN_AT::%s\n::HOSTNAME::tower\n::VMS::evil\033]0;x\007vm:running|\n' "$(date +%s)" > "$HS/out/scan.txt"
-out=$(hstat HOST_SCAN_WAIT=2 FAKE_SCANNER_OFF=1)
+out=$(hstat HOST_SCAN_WAIT=5)
 if printf '%s' "$out" | LC_ALL=C grep -q $'[\x01-\x08\x0b-\x1f]'; then fail "control characters in output"; else pass "control characters stripped"; fi
+# A scan bigger than a pipe buffer must still count as a scan.
+{ printf '::SCAN_AT::%s\n::HOSTNAME::tower\n' "$(date +%s)"; head -c 300000 /dev/zero | tr '\0' 'x'; echo; } > "$HS/out/scan.txt"
+st=0; out=$(hstat HOST_SCAN_WAIT=5) || st=$?
+if [ "$st" = 0 ]; then pass "large scan accepted"; else fail "large scan: $st $(printf '%s' "$out" | tail -c 200)"; fi
 st=0; out=$(hstat HOST_SCAN_DIR="$TMP/nowhere") || st=$?
 if [ "$st" = 69 ] && [[ "$out" == *"not mounted"* ]]; then pass "scan dir missing: exit 69"; else fail "no scan dir: $st $out"; fi
 st=0; out=$(hstat HOST_SCAN_WAIT=1 FAKE_SCANNER_MISSING=1) || st=$?
@@ -788,6 +831,12 @@ fi
 if plogs '../../info' >/dev/null; then fail "path in the name accepted"; else pass "path in the name refused"; fi
 if plogs plex --follow >/dev/null; then pass "--follow dropped"; else fail "--follow broke the call"; fi
 if plogs plex --since bogus-time >/dev/null; then fail "bad time accepted"; else pass "bad time refused"; fi
+st=0
+# shellcheck disable=SC2016 # expands in the inner shell
+timeout 5 bash -c 'DOCKER_SOCK="$1/nope" DOCKER_HOST="unix://$1/api.sock" PATH="$1/bin:$PATH" bash "$2/logs" plex --since' _ "$TMP" "$ROOT" >/dev/null 2>&1 || st=$?
+if [ "$st" = 64 ]; then pass "--since without a value refused"; else fail "--since without a value: exit $st (124 = hung)"; fi
+st=0; DOCKER_SOCK="$TMP/nope" DOCKER_HOST="unix://$TMP/api.sock" PATH="$TMP/bin:$PATH" bash "$ROOT/logs" plex --since= >/dev/null 2>&1 || st=$?
+if [ "$st" = 64 ]; then pass "--since= refused"; else fail "--since=: exit $st"; fi
 kill "$API_PID" 2>/dev/null || true
 
 # ── tmux target syntax used by the entrypoint ────────────────────────────────

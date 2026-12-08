@@ -107,7 +107,7 @@ list_containers() {
     if [ "$DOCKER_MODE" = proxy ]; then
       cat "$SNIP/docker-proxy.md"
       SCAN=$(read_scan_file)
-      printf '%s\n' "$SCAN" | grep -q '^::HOSTNAME::.' || SCAN=""
+      grep -q '^::HOSTNAME::.' <<< "$SCAN" || SCAN=""
     else
       cat "$SNIP/docker-socket.md"
       SCAN=$(host sh -c "$SCAN_SCRIPT" 2>/dev/null) || SCAN=""
@@ -292,7 +292,11 @@ list_containers() {
         echo ""
         echo "$NETWORK" | awk '{print "- " $0}'
         echo ""
-        echo "Docker and libvirt networks are not listed; use \`docker network ls\` and \`host virsh net-list\`."
+        if [ "$DOCKER_MODE" = full ]; then
+          echo "Docker and libvirt networks are not listed; use \`docker network ls\` and \`host virsh net-list\`."
+        else
+          echo "Docker and libvirt networks are not listed (the proxy refuses \`docker network ls\`)."
+        fi
         echo ""
       fi
     fi
@@ -330,11 +334,11 @@ list_containers() {
   # One "escaped-path mode" line per user mount. An over-mounted path keeps its
   # last entry; submounts of a listed path (Docker binds recursively) are folded in.
   user_mounts() {
-    awk -v ro="$RO_RE" '{
+    awk -v ro="$RO_RE" -v scandir="$HOST_SCAN_DIR" '{
       mp = $5
       if (mp == "/" || mp ~ "^/(proc|sys|dev)(/|$)" || mp ~ "^/etc/(hosts|hostname|resolv\\.conf)$" ||
           mp == "/root" || mp ~ "^/root/" || mp == "/workspace" || mp ~ "docker\\.sock$" ||
-          mp == "/run/docker-proxy") next
+          mp == "/run/docker-proxy" || mp == scandir) next
       print mp, (($6 ~ ro || $NF ~ ro) ? "read-only" : "read-write")
     }' "$MOUNTINFO" 2>/dev/null | tac | awk '!seen[$1]++' | LC_ALL=C sort \
       | awk '{ if (keep != "" && index($1, keep "/") == 1) next; keep = $1; print }'

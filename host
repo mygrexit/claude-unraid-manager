@@ -37,7 +37,10 @@ fi
 # the socket proxy, creating containers is refused by design; say so instead
 # of surfacing a bare "Forbidden" from docker run.
 case "$("$(dirname "$0")/docker-mode")" in
-  full) ;;
+  full)
+    # The helper needs the raw socket; a DOCKER_HOST left pointing at the
+    # proxy would get it refused.
+    export DOCKER_HOST="unix://${DOCKER_SOCK:-/var/run/docker.sock}" ;;
   proxy)
     echo "host: not available. Docker is reached through the socket proxy, which refuses" >&2
     echo "host: creating containers, and host commands run in a privileged helper container." >&2

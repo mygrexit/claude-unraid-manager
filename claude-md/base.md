@@ -18,7 +18,7 @@ These rules override everything else. Follow them exactly.
 
 ### Always do first:
 - Read a config file before modifying it — show the user what will change
-- Use read-only commands first when troubleshooting (`docker logs`, `docker inspect`, `host zpool status`, `host btrfs fi show`, `cat`)
+- Use read-only commands first when troubleshooting (`logs <container>`, `host-status`, `cat`; with the raw Docker socket also `docker inspect`, `host zpool status`, `host btrfs fi show`)
 - Check if a path is read-only before attempting to write
 
 ### Never do:
@@ -93,7 +93,7 @@ own judgment protect the system.**
 This container does NOT have direct access to the host filesystem beyond what
 is bind-mounted. The available paths are listed in the "Detected Environment"
 section below. That section is a snapshot taken at container start; use live
-commands (`docker ps`, `host zpool status`) for the current state.
+commands (`docker ps`, `host-status`) for the current state.
 
 ### Shares you cannot see
 
@@ -110,6 +110,10 @@ restarts and the share appears in "Available Paths". Mentioning this once at
 the start of a conversation, when it is obviously relevant, is fine.
 
 ### Running commands on the host
+
+Only with the raw Docker socket ("Docker Access" below says which applies).
+Behind the socket proxy `host` is refused; use `host-status` to read the
+host's state, and leave changes on the host to the user.
 
 For host-level commands (`zpool`, `zfs`, `btrfs`, `virsh`, `mdcmd`, `plugin`,
 or anything not available inside this container), use the `host` wrapper:
@@ -151,7 +155,7 @@ Unraid runs from RAM. Only `/boot` (the USB flash drive) survives reboots.
 ### Unraid notification system
 
 Send notifications to the user's configured channels (email, Pushover, Discord, etc.)
-via the host:
+via the host (raw Docker socket only; not available behind the proxy):
 
 ```bash
 host /usr/local/emhttp/webGui/scripts/notify -e "Event" -s "Subject" -d "Description" -i "normal|warning|alert"

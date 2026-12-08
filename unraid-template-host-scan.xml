@@ -1,7 +1,7 @@
 <?xml version="1.0"?>
 <Container version="2">
   <Name>claude-host-scan</Name>
-  <Repository>ghcr.io/mygrexit/claude-unraid-manager:beta</Repository>
+  <Repository>ghcr.io/mygrexit/claude-unraid-manager:test-feat-socket-proxy</Repository>
   <Registry>https://github.com/mygrexit/claude-unraid-manager/pkgs/container/claude-unraid-manager</Registry>
   <Network>none</Network>
   <MyIP/>

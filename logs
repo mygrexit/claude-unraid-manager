@@ -94,10 +94,12 @@ api_logs() {
       --tail|-n) tail=${2:-}; shift 2 || shift ;;
       --tail=*|-n=*) tail=${1#*=}; shift ;;
       --since|--until)
-        v=$(to_unix "${2:-}") || v=""
+        [ -n "${2:-}" ] || { echo "logs: $1 needs a value" >&2; return 64; }
+        v=$(to_unix "$2") || v=""
         [ -n "$v" ] || { echo "logs: cannot read time: ${2:-}" >&2; return 64; }
         q+="&${1#--}=$v"; shift 2 ;;
       --since=*|--until=*)
+        [ -n "${1#*=}" ] || { echo "logs: ${1%%=*} needs a value" >&2; return 64; }
         v=$(to_unix "${1#*=}") || v=""
         [ -n "$v" ] || { echo "logs: cannot read time: ${1#*=}" >&2; return 64; }
         v="${1%%=*}=$v"; q+="&${v#--}"; shift ;;
@@ -133,9 +135,13 @@ api_logs() {
   rm -f "$body"
 }
 
-if [ "$("$(dirname "$0")/docker-mode")" = proxy ]; then
+mode=$("$(dirname "$0")/docker-mode")
+if [ "$mode" = proxy ]; then
   raw=$(api_logs)
 else
+  # With the raw socket, a DOCKER_HOST left pointing at the proxy would
+  # refuse the inspect `docker logs` starts with.
+  if [ "$mode" = full ]; then export DOCKER_HOST="unix://${DOCKER_SOCK:-/var/run/docker.sock}"; fi
   raw=$(docker logs "${opts[@]}" -- "$name" 2>&1)
 fi
 status=$?

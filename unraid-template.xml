@@ -1,7 +1,7 @@
 <?xml version="1.0"?>
 <Container version="2">
   <Name>claude-unraid-manager</Name>
-  <Repository>ghcr.io/mygrexit/claude-unraid-manager:beta</Repository>
+  <Repository>ghcr.io/mygrexit/claude-unraid-manager:test-feat-socket-proxy</Repository>
   <Beta>true</Beta>
   <Registry>https://github.com/mygrexit/claude-unraid-manager/pkgs/container/claude-unraid-manager</Registry>
   <Network>bridge</Network>

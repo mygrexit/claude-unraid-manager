@@ -17,7 +17,7 @@ export HOST_HELPER_IMAGE="${HOST_HELPER_IMAGE:-alpine:3.21}"
 SETTINGS_DEFAULT=/usr/local/share/claude-unraid-manager/settings.json
 SETTINGS=/root/.claude/settings.json
 SETTINGS_STAMP=/root/.claude/.claude-unraid-manager-settings-version
-SETTINGS_VERSION=3   # bump whenever settings.json gains keys existing installs should receive
+SETTINGS_VERSION=4   # bump whenever settings.json gains keys existing installs should receive
 mkdir -p /root/.claude
 stamp=$(cat "$SETTINGS_STAMP" 2>/dev/null || true)
 case "$stamp" in ''|*[!0-9]*) stamp=0 ;; esac
@@ -65,7 +65,12 @@ case "$DOCKER_MODE" in
   proxy) echo "Docker: through the socket proxy (${DOCKER_HOST#unix://}). host commands are unavailable." ;;
   full)
     echo "Docker: raw socket mounted. This container is root-equivalent on the host."
-    [ -z "${DOCKER_HOST:-}" ] || echo "Warning: DOCKER_HOST is set, but with the raw socket mounted the proxy is no boundary."
+    if [ -n "${DOCKER_HOST:-}" ]; then
+      echo "Warning: DOCKER_HOST is set, but with the raw socket mounted the proxy is no boundary; using the raw socket."
+      # Everything started from here (the tmux session, Claude, host, logs)
+      # inherits this; otherwise the CLI would still go through the proxy.
+      export DOCKER_HOST="unix://${DOCKER_SOCK:-/var/run/docker.sock}"
+    fi
     ;;
   *) echo "Warning: no Docker access. Is the claude-docker-proxy container running?" ;;
 esac

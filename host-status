@@ -19,9 +19,7 @@ SHARE="${CLAUDE_MD_SHARE:-/usr/local/share/claude-unraid-manager}"
 SCAN_DIR="${HOST_SCAN_DIR:-/run/host-scan}"
 SCANNER="${HOST_SCAN_CONTAINER:-claude-host-scan}"
 WAIT="${HOST_SCAN_WAIT:-60}"
-MAX_AGE="${HOST_SCAN_MIN_INTERVAL:-60}"
 case "$WAIT" in ''|*[!0-9]*) WAIT=60 ;; esac
-case "$MAX_AGE" in ''|*[!0-9]*) MAX_AGE=60 ;; esac
 
 if [ $# -gt 0 ]; then
   echo "usage: host-status" >&2
@@ -29,6 +27,8 @@ if [ $# -gt 0 ]; then
 fi
 
 scan_at() { sed -n 's/^::SCAN_AT:://p' "$SCAN_DIR/scan.txt" 2>/dev/null | head -1; }
+# "Exited (0) 3 seconds ago", "Up 2 seconds", or empty if there is no such container.
+scanner_status() { docker ps -a --filter "name=^/${SCANNER}\$" --format '{{.Status}}' 2>/dev/null | head -1; }
 
 scan=""
 case "$("$(dirname "$0")/docker-mode")" in
@@ -39,22 +39,30 @@ case "$("$(dirname "$0")/docker-mode")" in
       echo "host-status: $SCAN_DIR is not mounted; the claude-host-scan container's directory is missing from this container's template." >&2
       exit 69
     fi
-    t0=$(date +%s)
+    before=$(scan_at)
     if ! err=$(docker start "$SCANNER" 2>&1 >/dev/null); then
       echo "host-status: could not start the $SCANNER container: $err" >&2
       echo "host-status: Is it installed (unraid-template-host-scan.xml)?" >&2
       exit 69
     fi
-    # The scanner keeps a scan younger than MAX_AGE; accept that one too.
-    fresh=""
+    # Done when a new scan appears, or when the scanner has stopped: then it
+    # kept a recent scan (its minimum interval) or failed, which its exit
+    # code tells. Its interval is its own setting; nothing here assumes it.
+    done=""
     for _ in $(seq $(( WAIT * 2 ))); do
       at=$(scan_at)
-      case "$at" in ''|*[!0-9]*) at=0 ;; esac
-      if [ "$at" -ge $(( t0 - MAX_AGE )) ]; then fresh=1; break; fi
+      if [ -n "$at" ] && [ "$at" != "$before" ]; then done=1; break; fi
+      st=$(scanner_status)
+      case "$st" in
+        "Exited (0)"*) if [ -n "$at" ]; then done=1; break; fi ;;
+        Exited*)
+          echo "host-status: the $SCANNER container failed ($st); check its log in the Docker tab." >&2
+          exit 1 ;;
+      esac
       sleep 0.5
     done
-    if [ -z "$fresh" ]; then
-      echo "host-status: no new scan from $SCANNER within ${WAIT} s; check its log in the Docker tab." >&2
+    if [ -z "$done" ]; then
+      echo "host-status: no scan from $SCANNER within ${WAIT} s; check its log in the Docker tab." >&2
       exit 1
     fi
     scan=$(cat "$SCAN_DIR/scan.txt") ;;
@@ -63,7 +71,7 @@ case "$("$(dirname "$0")/docker-mode")" in
     exit 69 ;;
 esac
 
-if ! printf '%s\n' "$scan" | grep -q '^::HOSTNAME::.'; then
+if ! grep -q '^::HOSTNAME::.' <<< "$scan"; then
   echo "host-status: the host scan returned nothing." >&2
   exit 1
 fi
@@ -97,6 +105,7 @@ at=$(get SCAN_AT)
       v[slot, k[1]] = $2; next }
     { print }
     END { for (i = 1; i <= n; i++) { s = order[i]
+            if (v[s, "rdevName"] == "" && v[s, "rdevStatus"] ~ /^(DISK_NP|)$/) continue
             printf "slot %s: %s %s, errors %s\n", s, v[s, "rdevName"], v[s, "rdevStatus"], v[s, "rdevNumErrors"] } }')"
   block "Pools:" "$(csv POOLS)"
   block "Shares:" "$(csv SHARES)"
