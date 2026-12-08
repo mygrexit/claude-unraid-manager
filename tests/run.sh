@@ -350,6 +350,59 @@ case "$out" in *"::SHARES::appdata,my media,"*) pass "shares from emhttp state" 
 if [ "$(cat "$TMP/btrfs-calls")" = "filesystem show --mounted" ]; then pass "btrfs: mounted filesystems only"; else fail "btrfs called as: $(cat "$TMP/btrfs-calls")"; fi
 rm "$SR/var/local/emhttp/shares.ini"
 case "$(scan)" in *"::SHARES::from-flash,"*) pass "shares from the flash configs as fallback" ;; *) fail "shares fallback" ;; esac
+# SMART: every disk, sleeping ones not woken (-n standby), ATA and NVMe
+# counters, devices without SMART marked, no loop or optical devices.
+printf '#!/bin/sh\nprintf "sda disk\\nsdb disk\\nsdc disk\\nnvme0n1 disk\\nloop0 loop\\nsr0 rom\\n"\n' > "$TMP/scanbin/lsblk"
+cat > "$TMP/scanbin/smartctl" <<EOF
+#!/bin/sh
+echo "\$*" >> "$TMP/smartctl-calls"
+case "\$*" in
+  *sda) echo "/dev/sda: Unknown USB bridge"; exit 1 ;;
+  *sdb) cat <<'OUT'
+Device Model:     WDC WD80EFAX-68KNBN0
+SMART overall-health self-assessment test result: PASSED
+ID# ATTRIBUTE_NAME          FLAG     VALUE WORST THRESH TYPE      UPDATED  WHEN_FAILED RAW_VALUE
+  5 Reallocated_Sector_Ct   0x0033   100   100   005    Pre-fail  Always       -       0
+  9 Power_On_Hours          0x0032   095   095   000    Old_age   Always       -       38211
+194 Temperature_Celsius     0x0002   171   171   000    Old_age   Always       -       35 (Min/Max 20/45)
+197 Current_Pending_Sector  0x0022   100   100   000    Old_age   Always       -       8
+199 UDMA_CRC_Error_Count    0x000a   200   200   000    Old_age   Always       -       0
+OUT
+  ;;
+  *sdc) echo "Device is in STANDBY mode, exit(113)"; exit 113 ;;
+  *nvme0n1) cat <<'OUT'
+Model Number:                       Samsung SSD 980 PRO 2TB
+SMART overall-health self-assessment test result: FAILED!
+Critical Warning:                   0x04
+Temperature:                        41 Celsius
+Percentage Used:                    3%
+Power On Hours:                     12,345
+Media and Data Integrity Errors:    0
+OUT
+  ;;
+esac
+EOF
+chmod +x "$TMP/scanbin/smartctl" "$TMP/scanbin/lsblk"
+smart=$(scan | sed -n 's/^::SMART:://p')
+case "$smart" in *"sdb:WDC WD80EFAX-68KNBN0:PASSED:realloc=0 pending=8 crc=0 temp=35 hours=38211|"*) pass "SMART: ATA counters" ;; *) fail "SMART ATA: $smart" ;; esac
+case "$smart" in *"nvme0n1:Samsung SSD 980 PRO 2TB:FAILED!:crit_warn=0x04 temp=41 hours=12345 used=3% media_err=0|"*|*"nvme0n1:Samsung SSD 980 PRO 2TB:FAILED!:crit_warn=0x04 temp=41 used=3% hours=12345 media_err=0|"*) pass "SMART: NVMe counters" ;; *) fail "SMART NVMe: $smart" ;; esac
+case "$smart" in *"sdc:standby|"*) pass "SMART: sleeping disk listed as standby" ;; *) fail "SMART standby: $smart" ;; esac
+case "$smart" in *"sda:unavailable|"*) pass "SMART: device without SMART marked" ;; *) fail "SMART unavailable: $smart" ;; esac
+case "$smart" in *loop0*|*sr0*) fail "SMART: loop/optical listed" ;; *) pass "SMART: disks only" ;; esac
+if grep -v -- '-n standby' "$TMP/smartctl-calls" | grep -q .; then fail "smartctl called without -n standby"; else pass "smartctl always with -n standby"; fi
+# host-status lays it out per disk; CLAUDE.md names only the unhealthy ones.
+printf '::SCAN_AT::%s\n::HOSTNAME::tower\n::SMART::%s\n' "$(date +%s)" "$smart" > "$TMP/smart-scan"
+mkdir -p "$TMP/smartbin"
+printf '#!/bin/sh\ncat "%s"\n' "$TMP/smart-scan" > "$TMP/smartbin/host"; chmod +x "$TMP/smartbin/host"
+out=$(env -u DOCKER_HOST DOCKER_SOCK="$TMP/docker.sock" CLAUDE_MD_SHARE="$TMP/share" PATH="$TMP/smartbin:$PATH" bash "$ROOT/host-status" 2>&1)
+case "$out" in *"sdb: WDC WD80EFAX-68KNBN0, PASSED, realloc=0 pending=8"*"sdc: standby"*) pass "host-status: SMART per disk" ;; *) fail "host-status SMART: $out" ;; esac
+write_scan "net:[1]"
+echo "::SMART::sdb:WDC WD80:PASSED:realloc=0|nvme0n1:Samsung 980:FAILED!:crit_warn=0x04|sdc:standby|" >> "$TMP/scan.txt"
+rm -f "$TMP/CLAUDE.md"; run_generator
+expect_contains "$TMP/CLAUDE.md" "**SMART warnings:** nvme0n1 (Samsung 980: FAILED!)"
+expect_not_contains "$TMP/CLAUDE.md" "sdb (WDC"
+write_scan "net:[1]"
+
 if grep -v '^ *#' "$ROOT/host-scan.sh" | grep -q '/mnt/user'; then
   fail "host-scan.sh touches /mnt/user"
 else

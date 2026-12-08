@@ -8,8 +8,9 @@
 #
 # It must not wake spun-down disks for nothing: no directory listing under
 # /mnt/user (shfs reaches into every disk), btrfs asks the kernel for mounted
-# filesystems instead of reading every block device. SCAN_ROOT prefixes the
-# Unraid state files for tests; on the host it is empty.
+# filesystems instead of reading every block device, SMART is read with
+# `-n standby` (a sleeping disk is listed as asleep, not woken). SCAN_ROOT
+# prefixes the Unraid state files for tests; on the host it is empty.
 # "a,b," from the files <dir>/*.<ext>, without the extension.
 names() {
   for f in "$1"/*."$2"; do
@@ -50,6 +51,39 @@ shares=$(sed -n 's/^\["\{0,1\}\([^]"]*\)"\{0,1\}\]$/\1/p' "${SCAN_ROOT:-}/var/lo
 [ -n "$shares" ] || shares=$(names "${SCAN_ROOT:-}/boot/config/shares" cfg | tr "," "\n")
 echo "::SHARES::$(printf "%s\n" "$shares" | sed "/^$/d" | tr "\n" ",")"
 echo "::POOLS::$(names /boot/config/pools cfg)"
+
+if command -v smartctl >/dev/null 2>&1; then
+  # Per disk "name:model:health:key=value …" with the counters that predict a
+  # failure; "name:standby" for a sleeping disk (smartctl -n standby does not
+  # wake it and exits 113 instead), "name:unavailable" when a device has no
+  # SMART (USB flash drive). Shown by host-status; warnings also in CLAUDE.md.
+  smart=""
+  for d in $(lsblk -dno NAME,TYPE 2>/dev/null | awk '$2 == "disk" && $1 !~ /^(loop|zram|nbd|md)/ {print $1}'); do
+    out=$(smartctl -n standby,113 -i -H -A "/dev/$d" 2>/dev/null)
+    if [ $? -eq 113 ]; then
+      smart="$smart$d:standby|"
+      continue
+    fi
+    smart="$smart$(printf '%s\n' "$out" | awk -v d="$d" '
+      BEGIN { health = "" }
+      /^(Device Model|Model Number|Product):/ { m = $0; sub(/^[^:]*:[ \t]*/, "", m); model = m }
+      /overall-health self-assessment test result:/ || /^SMART Health Status:/ { health = $NF }
+      $1 ~ /^[0-9]+$/ && NF >= 10 { raw[$2] = $10 }
+      /^Critical Warning:/ { kv = kv " crit_warn=" $NF }
+      /^Percentage Used:/ { kv = kv " used=" $NF }
+      /^Media and Data Integrity Errors:/ { v = $NF; gsub(/,/, "", v); kv = kv " media_err=" v }
+      /^Temperature:/ { kv = kv " temp=" $2 }
+      /^Power On Hours:/ { v = $NF; gsub(/,/, "", v); kv = kv " hours=" v }
+      END {
+        split("Reallocated_Sector_Ct=realloc Current_Pending_Sector=pending Offline_Uncorrectable=offline_unc UDMA_CRC_Error_Count=crc Temperature_Celsius=temp Power_On_Hours=hours", map, " ")
+        for (i = 1; i in map; i++) { split(map[i], p, "="); if (p[1] in raw) kv = kv " " p[2] "=" raw[p[1]] }
+        if (model == "" && health == "" && kv == "") { printf "%s:unavailable", d; exit }
+        gsub(/[:|]/, " ", model)
+        printf "%s:%s:%s:%s", d, model, (health == "" ? "unknown" : health), substr(kv, 2)
+      }')|"
+  done
+  echo "::SMART::$smart"
+fi
 
 if command -v virsh >/dev/null 2>&1; then
   # name:state per VM (names may contain spaces, states never contain ":").

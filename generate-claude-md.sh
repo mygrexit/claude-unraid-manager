@@ -214,6 +214,14 @@ list_containers() {
         echo ""
       fi
 
+      # SMART: only disks whose health is not PASSED/OK, so a failing disk is
+      # seen at the start of a session; details through host-status.
+      SMART_BAD=$(lines SMART | awk -F: 'NF >= 4 && $3 != "PASSED" && $3 != "OK" { printf "%s%s (%s: %s)", sep, $1, $2, $3; sep = ", " }')
+      if [ -n "$SMART_BAD" ]; then
+        echo "**SMART warnings:** ${SMART_BAD}. Tell the user; \`host-status\` shows the counters."
+        echo ""
+      fi
+
       if [ -n "$POOLS" ]; then
         echo "**Pools** (from \`/boot/config/pools/\`): ${POOLS} — mounted at \`/mnt/<name>\`"
         echo ""
