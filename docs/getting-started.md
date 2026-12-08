@@ -38,8 +38,8 @@ Read the files before applying them. Then Docker tab → **Add Container**:
 1. *claude-unraid-manager-guardian* → **Apply**, and switch its
    **autostart** on. It needs no changes: no network, no ports. It holds the
    Docker socket, lets Claude do only the allowed Docker calls, and scans the
-   host on request; the rules are built into the image (see the README,
-   *Guardian*). It is privileged because the scan reads the host's own state.
+   host on request; the rules are built into the image (see
+   [security.md](security.md#guardian)). It is privileged because the scan reads the host's own state.
 2. *claude-unraid-manager* (next step).
 
 Unraid starts containers at boot in the order of the Docker tab and puts a

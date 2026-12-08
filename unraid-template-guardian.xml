@@ -10,7 +10,7 @@
   <Privileged>true</Privileged>
   <Support>https://github.com/mygrexit/claude-unraid-manager/issues</Support>
   <Project>https://github.com/mygrexit/claude-unraid-manager</Project>
-  <ReadMe>https://github.com/mygrexit/claude-unraid-manager/tree/feat/socket-proxy#guardian</ReadMe>
+  <ReadMe>https://github.com/mygrexit/claude-unraid-manager/blob/feat/socket-proxy/docs/security.md#guardian</ReadMe>
   <License>MIT</License>
   <Overview>Guardian for claude-unraid-manager: holds the Docker socket so that Claude does not have to. Same image as claude-unraid-manager, updated with it.
 
