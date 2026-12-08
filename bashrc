@@ -8,6 +8,13 @@
 # Living in the image rather than in the persisted home, it applies to every
 # install and survives a user's own ~/.bashrc.
 
+# With the raw socket mounted, a DOCKER_HOST left on the guardian's filter
+# would refuse what full mode allows; the entrypoint switches its own
+# children over, this does the same for shells started with `docker exec`.
+if [ -n "${DOCKER_HOST:-}" ] && [ -S /var/run/docker.sock ]; then
+  export DOCKER_HOST=unix:///var/run/docker.sock
+fi
+
 if [ -z "${TMUX:-}" ] && [ -t 0 ] && tmux has-session -t "=${TMUX_SESSION:-main}" 2>/dev/null; then
   tmux attach -t "=${TMUX_SESSION:-main}"
   echo

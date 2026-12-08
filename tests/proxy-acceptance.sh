@@ -151,6 +151,21 @@ allowed "docker start" proxy start "$TARGET"
 state=$(raw inspect -f '{{.State.Running}}' "$TARGET")
 if [ "$state" = true ]; then pass "target running after stop/start"; else fail "target state: $state"; fi
 
+# API versions: from 1.24 on and unversioned only (below 1.24, start took a
+# HostConfig with new mounts and privileges).
+api_code() {
+  raw run --rm -v "$SOCKDIR:/run/guardian:ro" --entrypoint curl "$IMAGE" \
+    -s -o /dev/null -w '%{http_code}' --unix-socket /run/guardian/docker.sock -X "$1" "http://localhost$2" 2>/dev/null
+}
+for req in "GET /_ping" "GET /v1.24/_ping" "GET /v1.41/containers/json"; do
+  code=$(api_code "${req% *}" "${req#* }")
+  if [ "$code" = 200 ]; then pass "$req allowed"; else fail "$req: $code"; fi
+done
+for req in "GET /v1.12/_ping" "GET /v1.23/containers/json" "POST /v1.23/containers/$TARGET/start" "GET /v1.9/version"; do
+  code=$(api_code "${req% *}" "${req#* }")
+  case "$code" in 403|405) pass "$req refused" ;; *) fail "$req: $code" ;; esac
+done
+
 # ── Refused ──────────────────────────────────────────────────────────────────
 echo "proxy: refused"
 refused() {

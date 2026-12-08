@@ -99,8 +99,9 @@ commands (`docker ps`, `host-status`) for the current state.
 
 The "Shares" list below names every share on the host; the "Available Paths"
 table shows which ones are actually mounted here. Anything not in that table
-is invisible to you, and `host ls /mnt/user/<share>` is not a substitute for
-real access (it works for a quick look, not for working with files).
+is invisible to you. With the raw Docker socket, `host ls /mnt/user/<share>`
+works for a quick look, but it is not a substitute for real access; behind
+the proxy there is no `host` at all.
 
 When the user asks about files in a share that is not mounted, say so and give
 the exact steps instead of guessing: Docker tab → this container → Edit →

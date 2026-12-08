@@ -64,6 +64,7 @@ cmds() {
 # wake disks. At boot both containers start together, so give the socket a
 # moment.
 GUARDIAN_DIR="${GUARDIAN_DIR:-/run/guardian}"
+GUARDIAN_DIR="${GUARDIAN_DIR%/}"
 read_guardian_scan() {
   local sock="$GUARDIAN_DIR/scan.sock" wait="${HOST_SCAN_START_WAIT:-30}" _
   for _ in $(seq "$wait"); do

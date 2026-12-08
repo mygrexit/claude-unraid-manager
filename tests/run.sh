@@ -6,6 +6,9 @@ set -euo pipefail
 unset DOCKER_HOST
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+for cmd in socat flock perl python3 tmux jq; do
+  command -v "$cmd" >/dev/null || { echo "tests/run.sh needs $cmd" >&2; exit 1; }
+done
 TMP=$(mktemp -d)
 trap 'stop_scan_server; rm -rf "$TMP"' EXIT
 
