@@ -86,7 +86,14 @@ restart_session() {
   fi
   tty=$(tmux display-message -p -t "=$SESSION:0" '#{pane_tty}' 2>/dev/null)
   tty=${tty#/dev/}
-  pids=$(claude_pids "$tty")
+  # Between Claude exiting and the loop's pause, neither process may exist
+  # for a moment; look again briefly before calling the session stopped.
+  for _ in $(seq 6); do
+    pids=$(claude_pids "$tty")
+    [ -z "$pids" ] || break
+    pgrep -t "$tty" -x sleep >/dev/null 2>&1 && break
+    sleep 0.5
+  done
   if [ -z "$pids" ]; then
     if pgrep -t "$tty" -x sleep >/dev/null 2>&1; then
       echo "Claude is already restarting in the session and will use the new login."

@@ -644,7 +644,7 @@ EOF
   tmux new-session -d -s "$TS" -x 120 -y 30 "env -u TMUX bash --norc --noprofile"
   sleep 0.3
   tmux send-keys -t "=$TS:" "PANE_MARK='$TMP/pane-mark' PATH='$TMP/panebin':\$PATH CLAUDE_CONFIG_DIR='$TMP/panecfg' bash '$ROOT/claude-session' --continue" C-m
-  for _ in $(seq 20); do [ -s "$TMP/pane-mark" ] && break; sleep 0.2; done
+  for _ in $(seq 50); do [ -s "$TMP/pane-mark" ] && break; sleep 0.2; done
   out=$(TMUX_SESSION="$TS" login --email a@b.c)
   if grep -qx -- 'auth login --claudeai --email a@b.c' "$TMP/login-args"; then pass "login: claude auth login --claudeai with extra args"; else fail "login args: $(cat "$TMP/login-args" 2>/dev/null)"; fi
   if [[ "$out" == *"(29 days left)"* ]]; then pass "login: new expiry shown"; else fail "login output: '$out'"; fi
