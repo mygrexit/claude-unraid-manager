@@ -21,13 +21,14 @@ versions and setups should behave the same, but have not been watched doing so.
 
 ## 2. Install the two templates
 
-This fork is not in Community Applications (the Apps tab installs upstream,
-which mounts the raw Docker socket). Install its two templates by hand, in
+This variant lives on the test branch `feat/socket-proxy` and is not in
+Community Applications (the Apps tab installs the regular version, which
+mounts the raw Docker socket). Install its two templates by hand, in
 this order. In the Unraid terminal:
 
 ```bash
 T=/boot/config/plugins/dockerMan/templates-user
-R=https://raw.githubusercontent.com/drxen00/claude-unraid-manager-plus/main
+R=https://raw.githubusercontent.com/mygrexit/claude-unraid-manager/feat/socket-proxy
 curl -fsSL "$R/unraid-template-socket-proxy.xml" -o "$T/my-claude-docker-proxy.xml"
 curl -fsSL "$R/unraid-template.xml" -o "$T/my-claude-unraid-manager.xml"
 ```

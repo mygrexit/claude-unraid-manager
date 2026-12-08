@@ -247,6 +247,7 @@ expect_not_contains "$TMP/CLAUDE.md" "Unraid 7.0.1"
 expect_not_contains "$TMP/CLAUDE.md" "Docker socket is mounted"
 expect_not_contains "$TMP/CLAUDE.md" "No Docker access"
 expect_contains "$TMP/CLAUDE.md" "## Custom"
+expect_not_contains "$TMP/CLAUDE.md" "docker inspect <name>"
 
 # ── Scanner: unreadable mountinfo must not truncate the file ─────────────────
 echo "scanner: unreadable mountinfo"
@@ -627,6 +628,67 @@ if PATH="$TMP/bin:$PATH" bash "$ROOT/logs" >/dev/null 2>&1; then fail "logs with
 PATH="$TMP/bin:$PATH" bash "$ROOT/logs" --since 1h plex > "$TMP/logs2.out" 2>&1
 expect_contains "$TMP/logs2.out" "=== BEGIN container log: plex ("
 if PATH="$TMP/bin:$PATH" bash "$ROOT/logs" --since 1h >/dev/null 2>&1; then fail "logs with only options succeeded"; else pass "logs with only options exits non-zero"; fi
+
+# ── logs helper behind the socket proxy ──────────────────────────────────────
+# Container inspect is refused there, so `logs` reads the logs endpoint itself.
+# A fake Docker API on a unix socket answers like the daemon: multiplexed
+# frames without a TTY, plain text with one, 404 for unknown containers.
+echo "logs helper behind the socket proxy"
+python3 -I - "$TMP/api.sock" "$TMP/api-requests" <<'EOF' &
+import socketserver, struct, sys
+from http.server import BaseHTTPRequestHandler
+sock, reqlog = sys.argv[1], sys.argv[2]
+def frame(stream, data):
+    return struct.pack(">BxxxI", stream, len(data)) + data
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def address_string(self): return "unix"
+    def do_GET(self):
+        with open(reqlog, "a") as f: f.write(self.path + "\n")
+        if self.path.startswith("/containers/plex/logs?"):
+            body = frame(1, b"hello out\n") + frame(2, b"\x1b[31mERR\x1b[0m bad\n") + frame(1, b"last line\n")
+            code = 200
+        elif self.path.startswith("/containers/ttybox/logs?"):
+            body, code = b"tty line one\ntty line two\n", 200
+        else:
+            body, code = b'{"message":"No such container: ghost"}', 404
+        self.send_response(code); self.send_header("Content-Length", str(len(body))); self.end_headers()
+        self.wfile.write(body)
+class S(socketserver.ThreadingMixIn, socketserver.UnixStreamServer): daemon_threads = True
+S(sock, H).serve_forever()
+EOF
+API_PID=$!
+for _ in $(seq 50); do [ -S "$TMP/api.sock" ] && break; sleep 0.1; done
+plogs() { env DOCKER_SOCK="$TMP/nope" DOCKER_HOST="unix://$TMP/api.sock" PATH="$TMP/bin:$PATH" bash "$ROOT/logs" "$@" 2>&1; }
+plogs plex > "$TMP/plogs.out"
+expect_contains "$TMP/plogs.out" "=== BEGIN container log: plex (3 lines, newest last)"
+expect_contains "$TMP/plogs.out" "hello out"
+expect_contains "$TMP/plogs.out" "ERR bad"
+expect_contains "$TMP/plogs.out" "last line"
+if grep -q $'\x1b' "$TMP/plogs.out"; then fail "escape bytes left (proxy mode)"; else pass "escape bytes removed (proxy mode)"; fi
+if LC_ALL=C grep -q $'[\x01\x02]' "$TMP/plogs.out"; then fail "frame headers left in output"; else pass "frame headers removed"; fi
+if tail -1 "$TMP/api-requests" | grep -qx '/containers/plex/logs?stdout=1&stderr=1&tail=200'; then pass "default request: tail 200"; else fail "request: $(tail -1 "$TMP/api-requests")"; fi
+plogs ttybox > "$TMP/plogs2.out"
+expect_contains "$TMP/plogs2.out" "(2 lines, newest last)"
+expect_contains "$TMP/plogs2.out" "tty line two"
+plogs --tail 50 --since 10m -t plex >/dev/null
+req=$(tail -1 "$TMP/api-requests")
+since=$(printf '%s' "$req" | sed -n 's/.*since=\([0-9]*\).*/\1/p')
+if [[ "$req" == *"tail=50"* && "$req" == *"timestamps=1"* ]] && [ -n "$since" ] && [ $(( $(date +%s) - since - 600 )) -le 5 ]; then
+  pass "--tail, --since 10m and -t passed on"
+else
+  fail "options request: $req"
+fi
+plogs plex --since=2026-01-01T00:00:00Z --until 1700000000 >/dev/null
+req=$(tail -1 "$TMP/api-requests")
+if [[ "$req" == *"since=$(date -d 2026-01-01T00:00:00Z +%s)"* && "$req" == *"until=1700000000"* ]]; then pass "date and timestamp values"; else fail "date request: $req"; fi
+if out=$(plogs ghost); then fail "unknown container succeeded"; else
+  case "$out" in *"404"*"No such container"*) pass "unknown container: Docker's message" ;; *) fail "unknown container: $out" ;; esac
+fi
+if plogs '../../info' >/dev/null; then fail "path in the name accepted"; else pass "path in the name refused"; fi
+if plogs plex --follow >/dev/null; then pass "--follow dropped"; else fail "--follow broke the call"; fi
+if plogs plex --since bogus-time >/dev/null; then fail "bad time accepted"; else pass "bad time refused"; fi
+kill "$API_PID" 2>/dev/null || true
 
 # ── tmux target syntax used by the entrypoint ────────────────────────────────
 # "=name" is an exact session match for has-session; send-keys needs "=name:"

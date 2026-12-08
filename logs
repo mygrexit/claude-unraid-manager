@@ -54,7 +54,90 @@ for a in "${args[@]}"; do
 done
 [ "$has_tail" = true ] || opts=(--tail 200 "${opts[@]}")
 
-raw=$(docker logs "${opts[@]}" -- "$name" 2>&1)
+# Seconds since the epoch for a --since/--until value as docker logs takes
+# it: a timestamp, a relative duration (10m, 1h30m) or a date.
+to_unix() {
+  case "$1" in
+    ''|*[!0-9.]*) ;;
+    *) echo "$1"; return ;;
+  esac
+  if [[ "$1" =~ ^([0-9]+(\.[0-9]+)?(ms|h|m|s))+$ ]]; then
+    local secs
+    secs=$(printf '%s\n' "$1" | awk '{
+      s = 0
+      while (match($0, /^[0-9.]+(ms|h|m|s)/)) {
+        tok = substr($0, 1, RLENGTH); $0 = substr($0, RLENGTH + 1)
+        match(tok, /^[0-9.]+/); v = substr(tok, 1, RLENGTH); u = substr(tok, RLENGTH + 1)
+        s += v * (u == "h" ? 3600 : u == "m" ? 60 : u == "s" ? 1 : 0.001)
+      }
+      printf "%d", s }')
+    echo $(( $(date +%s) - secs ))
+    return
+  fi
+  date -d "$1" +%s 2>/dev/null
+}
+
+# Behind the socket proxy, container inspect is refused (it would show every
+# container's environment, where passwords live), and `docker logs` inspects
+# the container first. So ask the logs endpoint directly and split Docker's
+# multiplexed stream (8-byte frame headers) ourselves; a container with a TTY
+# sends plain text instead.
+api_logs() {
+  local sock=${DOCKER_HOST#unix://} q="stdout=1&stderr=1" tail="" v
+  if ! [[ "$name" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]]; then
+    echo "logs: not a container name or id: $name" >&2
+    return 64
+  fi
+  set -- "${opts[@]}"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --tail|-n) tail=${2:-}; shift 2 || shift ;;
+      --tail=*|-n=*) tail=${1#*=}; shift ;;
+      --since|--until)
+        v=$(to_unix "${2:-}") || v=""
+        [ -n "$v" ] || { echo "logs: cannot read time: ${2:-}" >&2; return 64; }
+        q+="&${1#--}=$v"; shift 2 ;;
+      --since=*|--until=*)
+        v=$(to_unix "${1#*=}") || v=""
+        [ -n "$v" ] || { echo "logs: cannot read time: ${1#*=}" >&2; return 64; }
+        v="${1%%=*}=$v"; q+="&${v#--}"; shift ;;
+      -t|--timestamps) q+="&timestamps=1"; shift ;;
+      --details) shift ;;
+      *) echo "logs: option not supported behind the socket proxy: $1" >&2; return 64 ;;
+    esac
+  done
+  case "$tail" in
+    all) q+="&tail=all" ;;
+    ''|*[!0-9]*) echo "logs: --tail needs a number or all" >&2; return 64 ;;
+    *) q+="&tail=$tail" ;;
+  esac
+  local body code
+  body=$(mktemp) || return 1
+  code=$(curl -sS --unix-socket "$sock" -o "$body" -w '%{http_code}' \
+    "http://localhost/containers/$name/logs?$q" 2>&1)
+  if [ "$code" != 200 ]; then
+    echo "logs: Docker answered ${code}: $(jq -r '.message // empty' "$body" 2>/dev/null || head -c 300 "$body")" >&2
+    rm -f "$body"
+    return 1
+  fi
+  perl -e '
+    binmode STDIN; binmode STDOUT; local $/; my $d = <STDIN> // "";
+    if ($d =~ /\A[\x00-\x02]\x00\x00\x00/) {
+      my $p = 0;
+      while ($p + 8 <= length $d) {
+        my $n = unpack("N", substr($d, $p + 4, 4));
+        print substr($d, $p + 8, $n);
+        $p += 8 + $n;
+      }
+    } else { print $d }' < "$body"
+  rm -f "$body"
+}
+
+if [ "$("$(dirname "$0")/docker-mode")" = proxy ]; then
+  raw=$(api_logs)
+else
+  raw=$(docker logs "${opts[@]}" -- "$name" 2>&1)
+fi
 status=$?
 if [ $status -ne 0 ]; then
   printf '%s\n' "$raw" >&2

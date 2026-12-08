@@ -74,7 +74,7 @@ Step by step, including console, login and phone:
    then Docker tab → **Add Container** → pick *claude-docker-proxy* → **Apply**.
    See [Socket proxy](#socket-proxy).
 2. Same for `unraid-template.xml` (as `my-claude-unraid-manager.xml`). This
-   fork is not in Community Applications; the Apps tab installs upstream.
+   variant (test branch) is not in Community Applications; the Apps tab installs the regular version.
    Review the mounts (boot drive read-only, no shares by default) and apply.
    The two appdata paths default to `/mnt/user/appdata/…` like every Unraid
    template; if your appdata lives elsewhere (for example
@@ -92,7 +92,7 @@ To build the image yourself instead, see
 
 ## How It Works
 
-The container reaches Docker through a filtering socket proxy, a second container that holds the real socket and passes on only an allowlist of API calls (see [Socket proxy](#socket-proxy)). Claude can list, inspect and read logs of containers, and start, stop and restart them; nothing else.
+The container reaches Docker through a filtering socket proxy, a second container that holds the real socket and passes on only an allowlist of API calls (see [Socket proxy](#socket-proxy)). Claude can list containers, read their logs, and start, stop and restart them; nothing else. Container inspect is refused too, because it shows every container's environment variables.
 
 With the raw Docker socket mounted instead (opt-in, not the default), it can also run host-level commands (like `zpool status` or `virsh list`) through a `host` wrapper: `host <command>` starts a short-lived privileged helper container (`alpine`) that enters the host's namespaces and runs the command there. Behind the proxy `host` is unavailable, and the host details below are missing from the scan until host reads move to a restricted path (planned: the Unraid API and an SSH forced command).
 
@@ -137,12 +137,15 @@ the start log says so.
 [wollomatic/socket-proxy](https://github.com/wollomatic/socket-proxy) 1.14.0,
 pinned by digest, configured entirely by `unraid-template-socket-proxy.xml`:
 
-- **Allowed:** `GET` container list, inspect, logs, stats, top; image list
+- **Allowed:** `GET` container list, logs, stats, top; image list
   and inspect; version, info, events, ping. `POST` start, stop, restart of an
   existing container. `HEAD` ping.
 - **Refused (403/405):** everything else, notably exec, create/run, rm,
   kill, update, rename, commit, prune, pull, build, push, volumes, networks,
-  swarm, and `archive`/`export` (they copy files out of containers).
+  swarm, `archive`/`export` (they copy files out of containers), and
+  container inspect (it returns every container's environment variables,
+  where passwords and API keys live). `docker logs` inspects first, so the
+  `logs` helper asks the logs endpoint directly in this mode.
   Regexes are anchored by the proxy; container IDs must start with a letter or
   digit, so `..` path segments cannot match.
 - **Reachability:** `--network none`. It serves the filtered API as a unix
@@ -153,9 +156,9 @@ pinned by digest, configured entirely by `unraid-template-socket-proxy.xml`:
 - **Hardening:** `--read-only --cap-drop ALL --security-opt no-new-privileges
   --memory 64m`. It runs as uid 0 without capabilities because the Docker
   socket and the socket directory are owned by root.
-- **Still visible through it:** `docker inspect` returns each container's
-  environment variables (passwords, API keys) and `docker logs` whatever an
-  app logs. The proxy cannot redact responses.
+- **Still visible through it:** whatever an app writes to its log, a
+  container's command line and labels (`docker ps`), and process arguments
+  (`docker top`). The proxy cannot redact responses.
 - **Tested:** `tests/proxy-acceptance.sh` starts the proxy exactly as the
   template defines it and checks every allowed and refused call above against
   a real Docker daemon in CI, then that nothing changed.
@@ -169,7 +172,7 @@ cannot.
 
 | Mount | Default | What it enables |
 |-------|---------|----------------|
-| Docker proxy socket (`/run/docker-proxy`) | mounted (ro) | List, inspect, logs, start/stop/restart of containers; enforced by the proxy |
+| Docker proxy socket (`/run/docker-proxy`) | mounted (ro) | List, logs, start/stop/restart of containers; enforced by the proxy |
 | Raw Docker socket | **not mounted** | Opt-in: add `/var/run/docker.sock` as a Path to get `host` and full container management; root-equivalent, and it bypasses the proxy |
 | `/host/boot` | **read-only** | View Unraid config, plugins, templates. The flash drive is read-only for Claude in the container by the mount, and for `host …` commands because they run with `/boot` remounted read-only in their own mount namespace: an ordinary write fails with "Read-only file system", whatever the command. Host commands still run as root, so one that remounts or re-enters namespaces, or hands the write to a host daemon (cron, `at`, `emcmd`, SMB, the web API) or to another container that already mounts `/boot`, gets around it; the guard asks before the common forms (cron/`at`, `emcmd`, `curl`, `smbclient`), not before `docker exec` into such a container |
 | `/host/boot` (rw) | opt-in | Modify config, install plugins, edit templates; commands that touch the flash drive should ask you first, with a reason (text match, so not every spelling) |

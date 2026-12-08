@@ -62,7 +62,11 @@ list_containers() {
     echo "- … and $((count - 40)) more (list truncated; use \`docker ps -a\` for all)"
   fi
   echo ""
-  echo "_Snapshot from container start: names, images and status only. Use \`docker ps -a\`, \`docker inspect <name>\` and \`docker logs <name>\` for current state and details._"
+  if [ "$DOCKER_MODE" = proxy ]; then
+    echo "_Snapshot from container start: names, images and status only. Use \`docker ps -a\` and \`logs <name>\` for current state and details._"
+  else
+    echo "_Snapshot from container start: names, images and status only. Use \`docker ps -a\`, \`docker inspect <name>\` and \`docker logs <name>\` for current state and details._"
+  fi
   echo ""
 }
 

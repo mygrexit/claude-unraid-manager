@@ -103,11 +103,12 @@ allowed "docker version" proxy version
 allowed "docker info" proxy info
 allowed "docker ps -a" proxy ps -a
 case "$(proxy ps -a --format '{{.Names}}')" in *"$TARGET"*) pass "ps lists the target" ;; *) fail "ps does not list the target" ;; esac
-allowed "docker inspect" proxy inspect "$TARGET"
 allowed "docker image inspect" proxy image inspect alpine:3.21
 allowed "docker images" proxy images
-allowed "docker logs" proxy logs "$TARGET"
-case "$(proxy logs "$TARGET" 2>&1)" in *hello-from-target*) pass "logs content" ;; *) fail "logs content" ;; esac
+# Read through the API directly: `docker logs` inspects first (see below).
+logs_api=$(raw run --rm -v "$SOCKDIR:/run/docker-proxy:ro" --entrypoint curl "$IMAGE" \
+  -sS --unix-socket /run/docker-proxy/docker.sock "http://localhost/containers/$TARGET/logs?stdout=1&tail=10" 2>&1 | tr -d '\000-\010')
+case "$logs_api" in *hello-from-target*) pass "logs endpoint" ;; *) fail "logs endpoint: $logs_api" ;; esac
 allowed "docker stats --no-stream" proxy stats --no-stream "$TARGET"
 allowed "docker top" proxy top "$TARGET"
 allowed "docker events (bounded)" proxy events --since 1m --until 0s
@@ -129,6 +130,9 @@ refused() {
     fail "$label failed, but not with a proxy refusal: $out"
   fi
 }
+# Container inspect returns Config.Env, where passwords and API keys live.
+refused "docker inspect (container env)" proxy inspect "$TARGET"
+refused "docker container inspect" proxy container inspect "$TARGET"
 refused "docker exec" proxy exec "$TARGET" true
 refused "docker run --privileged" proxy run --rm --privileged alpine:3.21 true
 refused "docker run" proxy run --rm alpine:3.21 true
@@ -176,6 +180,19 @@ else
   fail "docker ps from the manager: $out"
 fi
 if [ "$(mgr docker-mode)" = proxy ]; then pass "docker-mode: proxy"; else fail "docker-mode in the manager"; fi
+out=$(mgr "logs $TARGET" 2>&1)
+case "$out" in
+  *"BEGIN container log: $TARGET"*hello-from-target*) pass "logs helper through the proxy" ;;
+  *) fail "logs helper through the proxy: $out" ;;
+esac
+out=$(mgr "logs --since 1h --tail 5 $TARGET" 2>&1)
+case "$out" in *hello-from-target*) pass "logs helper with --since/--tail" ;; *) fail "logs helper options: $out" ;; esac
+# Informational: whether the plain CLI still reads logs without inspect.
+if mgr "docker logs $TARGET" >/dev/null 2>&1; then
+  echo "  info docker logs works without container inspect"
+else
+  echo "  info docker logs fails without container inspect (expected; use logs)"
+fi
 out=$(mgr 'host uptime; echo "status=$?"' 2>&1)
 case "$out" in *"status=69"*) pass "host refused with 69" ;; *) fail "host: $out" ;; esac
 if out=$(mgr 'generate-claude-md.sh >/dev/null && cat /workspace/CLAUDE.md' 2>&1); then
