@@ -1,7 +1,7 @@
 <?xml version="1.0"?>
 <Container version="2">
   <Name>claude-unraid-manager</Name>
-  <Repository>ghcr.io/mygrexit/claude-unraid-manager:test-feat-socket-proxy</Repository>
+  <Repository>ghcr.io/mygrexit/claude-unraid-manager:beta</Repository>
   <Beta>true</Beta>
   <Registry>https://github.com/mygrexit/claude-unraid-manager/pkgs/container/claude-unraid-manager</Registry>
   <Network>bridge</Network>
@@ -23,7 +23,7 @@ Claude Code set up as an Unraid administrator, not as a coding tool: an AI assis
 - Risky commands (downloads piped to a shell, network tools, deletes, writes to the flash drive) always ask for your approval with a reason, whatever the mode; disk formatting and wipes are blocked outright.
 
 **Requirements**
-An Anthropic account: a claude.ai subscription (also needed for Remote Control) or a Console API key. The claude-unraid-manager-guardian container (unraid-template-guardian.xml in the repository), installed first with autostart on.
+An Anthropic account: a claude.ai subscription (also needed for Remote Control) or a Console API key. The claude-unraid-manager-guardian app (Apps tab, same author), installed first with autostart on.
 
 **Setup**
 1. Install claude-unraid-manager-guardian with autostart on, and in the Docker tab drag it above this container so it starts first at boot. Then apply this template with the default mounts (adjust the two appdata paths if yours is not /mnt/user/appdata).
@@ -39,9 +39,10 @@ Tested on the author's two Unraid 7.3.3 servers (ZFS pool-only), not on a range 
 **Warning**
 Behind the guardian this container cannot create containers or run host commands; the guardian's allowlist is the boundary. Mounting the raw Docker socket instead (opt-in, see the README) makes it root-equivalent on your server, and then the guard rails reduce accidents but are not a security boundary. If you would not do the same work yourself on the Unraid command line, do not install this. Review every action before confirming. Keep backups. The author accepts no liability for data loss or misconfiguration.</Overview>
   <Changes>
-### Unreleased (test branch feat/socket-proxy)
-- Docker access goes through the guardian (claude-unraid-manager-guardian, the same image as a second container) instead of the raw socket: a filter that refuses container inspect, exec, create and everything else beyond list, logs, start, stop and restart. `host` is unavailable in this mode; host details come from the guardian's read-only scan, and `host-status` asks it for a fresh one.
-- From the earlier test build with three containers: remove claude-docker-proxy and claude-host-scan (Docker tab → Remove), install the guardian, then edit this container and apply the current template (its Guardian path replaces the proxy and scan paths).
+### 0.2.0-beta.1 (2026-12-08)
+- New companion app claude-unraid-manager-guardian (same image, second container). It holds the Docker socket and lets Claude only list containers, read logs and stats, start, stop and restart; container inspect (passwords in container settings), exec, create, remove and pull are refused. Host details come from its fixed read-only scan; `host-status` asks it for a fresh one. New installs use it by default. Idea and first version of the socket proxy: drxen00 (PR #6).
+- Existing installs keep the raw Docker socket after this update and work as before (full access). To switch, install the guardian and swap one path: https://github.com/mygrexit/claude-unraid-manager#switching-to-the-guardian
+- The host scan now reads SMART health for every disk and every btrfs filesystem. It wakes spun-down disks for that; it runs once per container start and when Claude runs `host-status`.
 
 ### 0.1.0-beta.8 (2026-10-15)
 - Guard: cron and `at` entries, and `emcmd` (Unraid's web-API command), made through `host` ask first; they would run outside the read-only view of the flash drive. `busybox` and `smbclient` are recognised like `mount` and the other network tools.

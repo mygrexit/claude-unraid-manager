@@ -1,7 +1,7 @@
 <?xml version="1.0"?>
 <Container version="2">
   <Name>claude-unraid-manager-guardian</Name>
-  <Repository>ghcr.io/mygrexit/claude-unraid-manager:test-feat-socket-proxy</Repository>
+  <Repository>ghcr.io/mygrexit/claude-unraid-manager:beta</Repository>
   <Beta>true</Beta>
   <Registry>https://github.com/mygrexit/claude-unraid-manager/pkgs/container/claude-unraid-manager</Registry>
   <Network>none</Network>
@@ -10,7 +10,7 @@
   <Privileged>true</Privileged>
   <Support>https://github.com/mygrexit/claude-unraid-manager/issues</Support>
   <Project>https://github.com/mygrexit/claude-unraid-manager</Project>
-  <ReadMe>https://github.com/mygrexit/claude-unraid-manager/blob/feat/socket-proxy/docs/security.md#guardian</ReadMe>
+  <ReadMe>https://github.com/mygrexit/claude-unraid-manager/blob/main/docs/security.md#guardian</ReadMe>
   <License>MIT</License>
   <Overview>Guardian for claude-unraid-manager: holds the Docker socket so that Claude does not have to. Same image as claude-unraid-manager, updated with it.
 
@@ -21,10 +21,14 @@ It gives claude-unraid-manager two things, as unix sockets in /var/run/claude-gu
 The rules are part of the image, not of this template; an update can change them, a template edit cannot widen them. It is privileged with the host's PID namespace only for the host scan; the Docker filter itself runs without any capabilities. No network, no timer, no disk writes.
 
 Install this first, with autostart on, then claude-unraid-manager. In the Docker tab, keep the guardian above claude-unraid-manager (drag it) so it starts first at boot; if it starts later, claude-unraid-manager catches up by itself. Without it, Claude has no Docker access unless you mount the raw socket into claude-unraid-manager (full access, see the README).</Overview>
+  <Changes>
+### 0.2.0-beta.1 (2026-12-08)
+- First release. Socket proxy idea and first version: drxen00 (PR #6).
+</Changes>
   <Category>Tools:System</Category>
   <WebUI/>
-  <TemplateURL/>
-  <Icon>https://raw.githubusercontent.com/mygrexit/unraid-templates/main/images/claude-unraid-manager.png</Icon>
+  <TemplateURL>https://raw.githubusercontent.com/mygrexit/unraid-templates/main/templates/claude-unraid-manager-guardian.xml</TemplateURL>
+  <Icon>https://raw.githubusercontent.com/mygrexit/unraid-templates/main/images/claude-unraid-manager-guardian.png</Icon>
   <ExtraParams>--pid=host --memory 128m --restart unless-stopped -e TINI_SUBREAPER=1</ExtraParams>
   <PostArgs>/usr/local/bin/guardian</PostArgs>
   <DonateText/>

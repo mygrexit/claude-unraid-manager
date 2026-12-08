@@ -21,26 +21,15 @@ versions and setups should behave the same, but have not been watched doing so.
 
 ## 2. Install the two templates
 
-This variant lives on the test branch `feat/socket-proxy` and is not in
-Community Applications (the Apps tab installs the regular version, which
-mounts the raw Docker socket). Install its two templates by hand, in
-this order. In the Unraid terminal:
+Both are in Community Applications: Apps tab → search for
+**claude-unraid-manager**. Install them in this order:
 
-```bash
-T=/boot/config/plugins/dockerMan/templates-user
-R=https://raw.githubusercontent.com/mygrexit/claude-unraid-manager/feat/socket-proxy
-curl -fsSL "$R/unraid-template-guardian.xml" -o "$T/my-claude-unraid-manager-guardian.xml"
-curl -fsSL "$R/unraid-template.xml" -o "$T/my-claude-unraid-manager.xml"
-```
-
-Read the files before applying them. Then Docker tab → **Add Container**:
-
-1. *claude-unraid-manager-guardian* → **Apply**, and switch its
+1. **claude-unraid-manager-guardian** → **Apply**, and switch its
    **autostart** on. It needs no changes: no network, no ports. It holds the
    Docker socket, lets Claude do only the allowed Docker calls, and scans the
    host on request; the rules are built into the image (see
    [security.md](security.md#guardian)). It is privileged because the scan reads the host's own state.
-2. *claude-unraid-manager* (next step).
+2. **claude-unraid-manager** (next step).
 
 Unraid starts containers at boot in the order of the Docker tab and puts a
 new one at the end. Drag the guardian **above** claude-unraid-manager so it
@@ -50,10 +39,9 @@ minute and then catches up by itself as soon as the guardian is there.
 Unraid stores the templates on the flash drive, as it does for every
 container; nothing else is written there.
 
-Coming from the earlier test build with three containers? Remove
-*claude-docker-proxy* and *claude-host-scan* in the Docker tab, install the
-guardian as above, and re-apply the downloaded manager template: its
-*Guardian* path replaces the old proxy and scan paths.
+Already running claude-unraid-manager from before the guardian? An update
+keeps your raw Docker socket. To switch, see
+[Switching to the guardian](../README.md#switching-to-the-guardian).
 
 ## 3. Fill in the template
 
@@ -264,8 +252,10 @@ Code says so in the terminal shortly after start.
 
 ## 10. If something looks wrong
 
-- Container log says `Host scan failed`: the helper image could not be pulled.
-  Check internet access, restart the container.
+- `CLAUDE.md` says *No host scan: the guardian did not answer*: check that
+  claude-unraid-manager-guardian is running and look at its log. With the raw
+  socket instead (*Host scan failed*), the helper image could not be pulled:
+  check internet access, restart the container.
 - `Claude exited ... Restarting in 5 s` keeps repeating: attach and read the
   message above it; after five quick exits the wrapper stops and leaves the
   output on screen.

@@ -52,10 +52,6 @@ Step by step: **[docs/getting-started.md](docs/getting-started.md)**. In short:
 3. Docker tab → claude-unraid-manager → **Console**, log in once. `Ctrl-b d`
    leaves the session running.
 
-On this test branch the templates are not in the Apps tab yet and use the
-image `:test-feat-socket-proxy`; getting-started.md shows how to install
-them by hand.
-
 ### Switching to the guardian
 
 Installs from before the guardian keep the raw Docker socket after an update
