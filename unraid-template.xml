@@ -12,35 +12,28 @@
   <Project>https://github.com/mygrexit/claude-unraid-manager</Project>
   <ReadMe>https://github.com/mygrexit/claude-unraid-manager#readme</ReadMe>
   <License>MIT</License>
-  <Overview>**For experienced Unraid users only. Careful: this app can do serious damage to your server if you don't know what you're doing.**
+  <Overview>**For experienced Unraid users only.** An AI agent on your server can do serious damage. If you would not do the same work yourself on the Unraid command line, do not install this. Keep backups.
 
-Claude Code set up as an Unraid administrator, not as a coding tool: an AI assistant that manages containers, storage, VMs, plugins and configuration from the terminal or from your phone via Remote Control. It is meant to ask before it acts; that only holds as long as you keep the permission prompts on and read them.
+Claude Code as your Unraid administrator: it looks after containers, storage, VMs, plugins and configuration, from the Unraid console or from your phone. It asks before it acts, as long as you keep the permission prompts on and read them.
 
 **What it does**
-- Scans your storage (ZFS, btrfs, array, SMART health), containers, VMs, plugins, User Scripts and network on every start and writes a CLAUDE.md so Claude knows your server.
-- Reaches Docker only through its guardian (claude-unraid-manager-guardian, same image): it can list, read logs of, start, stop and restart containers, and the guardian refuses everything else (inspect, which would show passwords from container settings, exec, create, remove, pull, volumes, networks). Host details come from the guardian's fixed, read-only scan. No raw Docker socket, no privileged mode here.
-- Safe defaults: boot drive read-only, no shares mounted. Opt in to more access as needed.
-- Risky commands (downloads piped to a shell, network tools, deletes, writes to the flash drive) always ask for your approval with a reason, whatever the mode; disk formatting and wipes are blocked outright.
-
-**Requirements**
-An Anthropic account: a claude.ai subscription (also needed for Remote Control) or a Console API key. The claude-unraid-manager-guardian app (Apps tab, same author), installed first with autostart on.
+- Scans your server on every start (pools, array, SMART, containers, VMs, plugins, shares, network), so Claude knows it.
+- Reaches Docker only through the guardian, a separate app: list, logs, start, stop, restart. Everything else is refused, including inspect, which would show passwords.
+- Boot drive read-only, no shares mounted. More access only if you add it.
+- Risky commands always ask, with a reason. Formatting and wiping disks is blocked.
 
 **Setup**
-1. Install claude-unraid-manager-guardian with autostart on, and in the Docker tab drag it above this container so it starts first at boot. Then apply this template with the default mounts (adjust the two appdata paths if yours is not /mnt/user/appdata).
-2. Click the container in the Docker tab, then Console: you are in the Claude session.
-3. Log in (URL in any browser, paste the code back; hold Shift while dragging to select text in the Console). Leave the session with Ctrl-b, then d; it keeps running. A claude.ai login lasts about a month: renew it with Ctrl-b d, then claude-login. The container log shows the expiry date.
-4. Phone: open the Claude app, tap Code, pick this session. Sessions start in manual mode and ask before acting.
-5. Optional: a `claude-unraid` command in the Unraid terminal. Two lines in /boot/config/go, shown in the guide (step 4); the container does not write to your host for this.
-Full walkthrough: https://github.com/mygrexit/claude-unraid-manager/blob/main/docs/getting-started.md
+1. Install claude-unraid-manager-guardian first, autostart on, and drag it above this container in the Docker tab.
+2. Apply this template. Check the two appdata paths if yours is not /mnt/user/appdata.
+3. Docker tab → this container → Console. Log in once: open the link in any browser and paste the code back. Ctrl-b, then d leaves the session running.
+4. Phone: Claude app → Code → pick this session.
+Guide: https://github.com/mygrexit/claude-unraid-manager/blob/main/docs/getting-started.md
 
 **Full access instead (no guardian)**
-Remove the Guardian path and add a path /var/run/docker.sock → /var/run/docker.sock, read/write. Claude then has every Docker call and any host command, as root. Details: https://github.com/mygrexit/claude-unraid-manager#full-access-instead
+Remove the Guardian path and add a path /var/run/docker.sock → /var/run/docker.sock, read/write. Claude can then run any Docker command and any host command, as root. The guard rails reduce accidents, but they are not a security boundary.
 
 **Beta**
-Tested on the author's two Unraid 7.3.3 servers (ZFS pool-only), not on a range of setups. It is an AI agent: its rules shape what it does, they do not guarantee it.
-
-**Warning**
-Behind the guardian this container cannot create containers or run host commands; the guardian's allowlist is the boundary. Mounting the raw Docker socket instead (see Full access above) makes it root-equivalent on your server, and then the guard rails reduce accidents but are not a security boundary. If you would not do the same work yourself on the Unraid command line, do not install this. Review every action before confirming. Keep backups. The author accepts no liability for data loss or misconfiguration.</Overview>
+Tested on the author's two Unraid 7.3.3 servers (ZFS pools). Needs an Anthropic account: a claude.ai subscription (also for the phone) or an API key. The author accepts no liability for data loss or misconfiguration.</Overview>
   <Changes>
 ### 0.2.0-beta.1 (2026-12-08)
 - New companion app claude-unraid-manager-guardian (same image, second container). It holds the Docker socket and lets Claude only list containers, read logs and stats, start, stop and restart; container inspect (passwords in container settings), exec, create, remove and pull are refused. Host details come from its fixed read-only scan; `host-status` asks it for a fresh one. New installs use it by default. Idea and first version of the socket proxy: drxen00 (PR #6).
@@ -62,11 +55,11 @@ Older changes: https://github.com/mygrexit/claude-unraid-manager/releases
   <ExtraParams>--hostname claude-unraid-manager</ExtraParams>
   <DonateText/>
   <DonateLink/>
-  <Requires>An Anthropic account (claude.ai subscription or Console API key) and the claude-unraid-manager-guardian container. For experienced Unraid users only.</Requires>
-  <Config Name="Data (login, settings, history)" Target="/root" Default="/mnt/user/appdata/claude-unraid-manager/home" Mode="rw" Description="Persisted home directory. Holds .claude/ (settings, history) and .claude.json (login). Must survive container rebuilds. Tip: a cache-only (exclusive) appdata share avoids FUSE overhead for the many small history writes." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/claude-unraid-manager/home</Config>
-  <Config Name="Workspace" Target="/workspace" Default="/mnt/user/appdata/claude-unraid-manager/workspace" Mode="rw" Description="Working directory. CLAUDE.md is auto-generated here on every start." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/claude-unraid-manager/workspace</Config>
-  <Config Name="Guardian" Target="/run/guardian" Default="/var/run/claude-guardian" Mode="ro" Description="Directory with the guardian's sockets: the filtered Docker API and the host scan. Install and start claude-unraid-manager-guardian first. Read-only: this container can use the sockets, not change anything there. The raw /var/run/docker.sock is deliberately not mounted here." Type="Path" Display="always" Required="true" Mask="false">/var/run/claude-guardian</Config>
-  <Config Name="Unraid Boot Config" Target="/host/boot" Default="/boot" Mode="ro" Description="Read-only: view plugins, templates, share configs, startup script. The flash drive is then read-only for Claude everywhere, host commands included. Change to rw to let Claude modify Unraid configuration; commands touching the flash drive should then ask first." Type="Path" Display="always" Required="false" Mask="false">/boot</Config>
+  <Requires>An Anthropic account, and claude-unraid-manager-guardian (or the raw Docker socket for full access). For experienced Unraid users only.</Requires>
+  <Config Name="Data (login, settings, history)" Target="/root" Default="/mnt/user/appdata/claude-unraid-manager/home" Mode="rw" Description="Login, settings and history. Keep it on appdata so it survives updates. A cache-only appdata share is faster for the many small writes." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/claude-unraid-manager/home</Config>
+  <Config Name="Workspace" Target="/workspace" Default="/mnt/user/appdata/claude-unraid-manager/workspace" Mode="rw" Description="Claude's working folder. CLAUDE.md is rewritten here on every start; your Custom section at its end is kept." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/claude-unraid-manager/workspace</Config>
+  <Config Name="Guardian" Target="/run/guardian" Default="/var/run/claude-guardian" Mode="ro" Description="The guardian's sockets (filtered Docker, host scan). Install claude-unraid-manager-guardian first. For full access, remove this path and mount /var/run/docker.sock instead." Type="Path" Display="always" Required="true" Mask="false">/var/run/claude-guardian</Config>
+  <Config Name="Unraid Boot Config" Target="/host/boot" Default="/boot" Mode="ro" Description="Read-only: Claude can read plugins, templates and share settings, but not change them. Read/write lets Claude change Unraid's configuration; commands that write to the flash drive then ask first." Type="Path" Display="always" Required="false" Mask="false">/boot</Config>
   <Config Name="Timezone" Target="TZ" Default="UTC" Mode="" Description="Your timezone (e.g. America/New_York, Europe/Berlin)." Type="Variable" Display="always" Required="false" Mask="false">UTC</Config>
   <Config Name="Language" Target="CLAUDE_LANG" Default="" Mode="" Description="Response language (e.g. de, fr, es, nl). Empty = English." Type="Variable" Display="always" Required="false" Mask="false"></Config>
   <Config Name="Remote Control Name" Target="REMOTE_CONTROL_NAME" Default="" Mode="" Description="Session name shown in the Claude app for phone/tablet access. Empty = container hostname, 'off' = disabled." Type="Variable" Display="always" Required="false" Mask="false"></Config>
