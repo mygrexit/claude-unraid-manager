@@ -584,6 +584,82 @@ else
   echo "  skip tmux not installed"
 fi
 
+# ── claude-login: expiry status, warning, re-login ───────────────────────────
+echo "claude-login"
+LCFG="$TMP/logincfg"; mkdir -p "$LCFG"
+now_ms=$(( $(date +%s) * 1000 ))
+write_creds() {   # $1: refreshTokenExpiresAt offset in days, or "" for none
+  if [ -n "$1" ]; then
+    jq -n --argjson e $(( now_ms + $1 * 86400000 + 3600000 )) \
+      '{claudeAiOauth: {accessToken: "a", refreshToken: "r", expiresAt: 1, refreshTokenExpiresAt: $e},
+        mcpOAuth: {x: {expiresAt: 1}}}' > "$LCFG/.credentials.json"
+  else
+    jq -n '{claudeAiOauth: {accessToken: "a", refreshToken: "r", expiresAt: 1}}' > "$LCFG/.credentials.json"
+  fi
+}
+login() { env -u TMUX -u ANTHROPIC_API_KEY PATH="$TMP/bin:$PATH" CLAUDE_CONFIG_DIR="$LCFG" bash "$ROOT/claude-login" "$@" 2>&1; }
+
+write_creds 20
+out=$(login --status)
+if [[ "$out" == *"valid until"*"(20 days left)"* ]]; then pass "--status: days left"; else fail "--status: got '$out'"; fi
+if [ -z "$(login --warn)" ]; then pass "--warn quiet with 20 days left"; else fail "--warn spoke with 20 days left"; fi
+write_creds 3
+out=$(login --warn)
+if [[ "$out" == *"expires on"*"(3 days left)"*"claude-login"* ]]; then pass "--warn: expires soon"; else fail "--warn soon: got '$out'"; fi
+write_creds -2
+out=$(login --warn)
+if [[ "$out" == *"EXPIRED"*"claude-login"* ]]; then pass "--warn: expired"; else fail "--warn expired: got '$out'"; fi
+write_creds ""
+out=$(login --status)
+if [[ "$out" == *"expiry date not recorded"* ]] && [ -z "$(login --warn)" ]; then pass "no expiry field: reported, no warning"; else fail "no expiry field: got '$out'"; fi
+echo '{"mcpOAuth": {"x": {"expiresAt": 1, "refreshTokenExpiresAt": 1}}}' > "$LCFG/.credentials.json"
+out=$(login --status)
+if [[ "$out" == *"not logged in"* ]]; then pass "MCP tokens alone are not a claude.ai login"; else fail "MCP-only creds: got '$out'"; fi
+rm -f "$LCFG/.credentials.json"
+if [ -z "$(login --warn)" ]; then pass "--warn quiet without credentials"; else fail "--warn spoke without credentials"; fi
+out=$(env TMUX=/tmp/x,1,0 PATH="$TMP/bin:$PATH" CLAUDE_CONFIG_DIR="$LCFG" bash "$ROOT/claude-login" 2>&1) && st=0 || st=$?
+if [ "$st" = 1 ] && [[ "$out" == *"outside tmux"* ]]; then pass "refuses to run inside tmux"; else fail "inside tmux: status $st, '$out'"; fi
+out=$(env -u TMUX ANTHROPIC_API_KEY=x PATH="$TMP/bin:$PATH" CLAUDE_CONFIG_DIR="$LCFG" bash "$ROOT/claude-login" --status 2>&1)
+if [[ "$out" == *"API key"* ]]; then pass "--status with API key"; else fail "--status with API key: got '$out'"; fi
+
+# Full run: fake `claude auth login` writes fresh credentials. In a scratch
+# tmux session the real claude-session runs a fake Claude, started from the
+# pane's shell as entrypoint.sh does, so the process layout matches the
+# container (the pane's foreground process is the claude-session loop).
+if command -v tmux >/dev/null 2>&1; then
+  mkdir -p "$TMP/panebin"
+  cat > "$TMP/panebin/claude" <<'EOF'
+#!/bin/bash
+echo start >> "$PANE_MARK"
+trap 'echo term >> "$PANE_MARK"; exit 0' TERM
+while :; do sleep 0.2; done
+EOF
+  chmod +x "$TMP/panebin/claude"
+  cat > "$TMP/bin/claude" <<EOF
+#!/bin/bash
+printf '%s\n' "\$*" >> "$TMP/login-args"
+jq -n --argjson e $(( now_ms + 29 * 86400000 + 3600000 )) '{claudeAiOauth: {refreshToken: "r", refreshTokenExpiresAt: \$e}}' > "\$CLAUDE_CONFIG_DIR/.credentials.json"
+EOF
+  TS="cum-login-$$"
+  tmux new-session -d -s "$TS" -x 120 -y 30 "env -u TMUX bash --norc --noprofile"
+  sleep 0.3
+  tmux send-keys -t "=$TS:" "PANE_MARK='$TMP/pane-mark' PATH='$TMP/panebin':\$PATH CLAUDE_CONFIG_DIR='$TMP/panecfg' bash '$ROOT/claude-session' --continue" C-m
+  for _ in $(seq 20); do [ -s "$TMP/pane-mark" ] && break; sleep 0.2; done
+  out=$(TMUX_SESSION="$TS" login --email a@b.c)
+  if grep -qx -- 'auth login --claudeai --email a@b.c' "$TMP/login-args"; then pass "login: claude auth login --claudeai with extra args"; else fail "login args: $(cat "$TMP/login-args" 2>/dev/null)"; fi
+  if [[ "$out" == *"(29 days left)"* ]]; then pass "login: new expiry shown"; else fail "login output: '$out'"; fi
+  if grep -qx term "$TMP/pane-mark" 2>/dev/null && [[ "$out" == *"restarts in the session"* ]]; then
+    pass "login: Claude under claude-session stopped for the restart"
+  else
+    fail "login: Claude in the session not restarted ('$out', mark: $(tr '\n' ' ' < "$TMP/pane-mark" 2>/dev/null))"
+  fi
+  out=$(TMUX_SESSION="$TS" login --email a@b.c)
+  if [[ "$out" == *"already restarting"* ]]; then pass "login during the restart pause: nothing to stop"; else fail "login during pause: '$out'"; fi
+  tmux kill-session -t "=$TS" 2>/dev/null || true
+else
+  echo "  skip tmux not installed"
+fi
+
 # ── Settings merge ───────────────────────────────────────────────────────────
 echo "settings merge"
 DEFAULTS="$ROOT/settings.json"

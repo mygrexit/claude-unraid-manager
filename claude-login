@@ -1,0 +1,135 @@
+#!/bin/bash
+# claude-login — renew the claude.ai login and restart Claude in the session.
+#
+# A claude.ai login lasts about a month: Claude Code stores the refresh
+# token's expiry as claudeAiOauth.refreshTokenExpiresAt (ms since epoch), and
+# refreshing the access token keeps that date. After it, Claude and Remote
+# Control stop until someone logs in again.
+#
+#   claude-login             log in again (run it outside tmux: Ctrl-b d first)
+#   claude-login --status    print how long the login is still valid
+#   claude-login --warn      print a warning only when it expires within
+#                            WARN_DAYS days (default 7) or has expired
+#
+# Logging in happens in a plain shell rather than in Claude's TUI: there the
+# URL prints on one line, and the browser console can select it as a whole.
+# Further arguments go to `claude auth login` (e.g. --email you@example.com).
+set -u
+
+SESSION="${TMUX_SESSION:-main}"
+CREDS="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/.credentials.json"
+WARN_DAYS="${WARN_DAYS:-7}"
+case "$WARN_DAYS" in ''|*[!0-9]*) WARN_DAYS=7 ;; esac
+
+# Prints "<state> [<days> <expiry ms>]", state ok|soon|expired|none|unknown;
+# days are whole days left.
+login_state() {
+  if [ ! -f "$CREDS" ]; then echo "none"; return; fi
+  local exp now
+  exp=$(jq -r '.claudeAiOauth.refreshTokenExpiresAt // empty | numbers | floor' "$CREDS" 2>/dev/null)
+  if [ -z "$exp" ]; then
+    if jq -e '.claudeAiOauth.refreshToken // empty' "$CREDS" >/dev/null 2>&1; then echo "unknown"; else echo "none"; fi
+    return
+  fi
+  now=$(( $(date +%s) * 1000 ))
+  local left=$(( exp - now ))
+  local days=$(( left / 86400000 ))
+  if [ "$left" -le 0 ]; then echo "expired $days $exp"
+  elif [ "$days" -lt "$WARN_DAYS" ]; then echo "soon $days $exp"
+  else echo "ok $days $exp"
+  fi
+}
+
+fmt_date() { date -d "@$(( $1 / 1000 ))" '+%Y-%m-%d %H:%M' 2>/dev/null; }
+
+print_status() {   # $1: all | warn
+  local state days exp
+  if [ -n "${ANTHROPIC_API_KEY:-}" ]; then
+    [ "$1" = all ] && echo "Login: API key (ANTHROPIC_API_KEY); nothing expires here."
+    return 0
+  fi
+  if [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
+    [ "$1" = all ] && echo "Login: token from CLAUDE_CODE_OAUTH_TOKEN (claude setup-token); it is valid for a year from its creation."
+    return 0
+  fi
+  read -r state days exp <<<"$(login_state)"
+  case "$state" in
+    ok)
+      [ "$1" = all ] && echo "Login: claude.ai, valid until $(fmt_date "$exp") ($days days left)." ;;
+    soon)
+      echo "Login: the claude.ai login expires on $(fmt_date "$exp") ($days days left)."
+      echo "        Renew it before then: claude-login" ;;
+    expired)
+      echo "Login: the claude.ai login EXPIRED on $(fmt_date "$exp"); Claude and Remote Control are down."
+      echo "        Log in again: claude-login" ;;
+    unknown)
+      [ "$1" = all ] && echo "Login: claude.ai, expiry date not recorded by this Claude Code version." ;;
+    none)
+      [ "$1" = all ] && echo "Login: not logged in with claude.ai. Run: claude-login" ;;
+  esac
+  return 0
+}
+
+# Restart Claude in the tmux session so it and Remote Control pick up the new
+# login; claude-session (the loop in the pane) brings it back after 5 s.
+# The pane's foreground process is that bash loop, so Claude is found by the
+# pane's terminal. SIGTERM rather than typing /exit: keys would land in
+# whatever Claude shows (a half-typed prompt, a dialog).
+claude_pids() {   # $1: tty name like pts/3
+  { pgrep -t "$1" -x claude; pgrep -t "$1" -f '^claude( |$)'; } 2>/dev/null | sort -u
+}
+restart_session() {
+  local tty pids _
+  if ! tmux has-session -t "=$SESSION" 2>/dev/null; then
+    echo "No tmux session '$SESSION' found; the new login applies when Claude starts next."
+    return
+  fi
+  tty=$(tmux display-message -p -t "=$SESSION:0" '#{pane_tty}' 2>/dev/null)
+  tty=${tty#/dev/}
+  pids=$(claude_pids "$tty")
+  if [ -z "$pids" ]; then
+    if pgrep -t "$tty" -x sleep >/dev/null 2>&1; then
+      echo "Claude is already restarting in the session and will use the new login."
+    else
+      echo "Claude is not running in the session (the restart loop may have given up)."
+      echo "Restart the container (Docker tab) to start it with its usual options."
+    fi
+    return
+  fi
+  # shellcheck disable=SC2086 # one pid per word
+  kill -TERM $pids 2>/dev/null
+  for _ in $(seq 20); do
+    [ -n "$(claude_pids "$tty")" ] || break
+    sleep 0.5
+  done
+  pids=$(claude_pids "$tty")
+  # shellcheck disable=SC2086
+  [ -z "$pids" ] || kill -KILL $pids 2>/dev/null
+  echo "Claude restarts in the session in a few seconds; Remote Control reconnects with it."
+}
+
+case "${1:-}" in
+  --status) print_status all; exit 0 ;;
+  --warn)   print_status warn; exit 0 ;;
+  -h|--help) awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; exit 0 ;;
+esac
+
+if [ -n "${TMUX:-}" ]; then
+  echo "claude-login has to run outside tmux, where the login URL can be selected in one piece."
+  echo "Detach first (Ctrl-b, then d), then run claude-login in the shell you land in."
+  exit 1
+fi
+if [ -n "${ANTHROPIC_API_KEY:-}" ] || [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
+  echo "ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN is set: Claude uses that, not a claude.ai login."
+  exit 1
+fi
+
+print_status all
+echo
+echo "Open the URL below in any browser (to select it in the Unraid console, hold Shift while dragging),"
+echo "sign in, and paste the code back here."
+echo
+claude auth login --claudeai "$@" || { echo "Login failed or was cancelled; nothing changed."; exit 1; }
+echo
+print_status all
+restart_session

@@ -95,7 +95,7 @@ closing the console window has the same effect. Do not type `/exit` in Claude
 unless you mean it; Claude would quit and the wrapper restarts it a few
 seconds later.
 
-## 5. Log in (once)
+## 5. Log in
 
 On the very first start Claude Code shows its setup:
 
@@ -104,7 +104,10 @@ On the very first start Claude Code shows its setup:
    account if you use an API key).
 3. **Browser login** – inside a container the browser cannot open by itself.
    Claude Code shows a URL; press `c` to copy it, or type it into any browser,
-   on your phone if you like. Sign in there.
+   on your phone if you like. Sign in there. If `c` does not reach your
+   clipboard (see *Copying text from the console* below), the URL is easier to
+   get from `claude-login`: detach with `Ctrl-b` `d` and run `claude-login`
+   in the shell you land in.
 4. The browser shows a **code**. Paste it into the terminal where it says
    *Paste code here if prompted*, then `Enter`.
 5. `Login successful` → `Enter`.
@@ -116,7 +119,38 @@ On the very first start Claude Code shows its setup:
    start a fresh one with `/clear`.
 
 The login is stored in the **Data** folder and survives restarts and image
-updates. You will not be asked again.
+updates.
+
+**A claude.ai login lasts about a month.** Claude Code renews its access token
+on its own, but the login behind it expires 29 days after you signed in, and
+renewing does not push that date back. After it, Claude shows
+`Login expired · Please run /login` and Remote Control goes offline. (An API
+key does not expire this way.)
+
+- The container's log (Docker tab → container icon → **Logs**) shows the date
+  at every start, e.g. `Login: claude.ai, valid until 2027-01-05 10:12 (27 days left)`.
+- In the last week, leaving the session with `Ctrl-b` `d` shows a warning,
+  and Claude mentions it when you ask.
+- `claude-login --status` prints the date at any time.
+
+**Renewing the login:** open the Console, press `Ctrl-b`, then `d`, and run
+`claude-login` in the shell you land in. It prints the login URL on one line,
+waits for the code from the browser, and then restarts Claude in the session
+so Remote Control reconnects with the new login. Then `tmux attach -t main`
+goes back in. (`/login` inside Claude works too, but its URL is wrapped
+across several lines, which makes it hard to copy.)
+
+**Copying text from the console:** the session runs in tmux with mouse
+support, so a normal drag selects text inside tmux, not in the browser. Hold
+**Shift** while dragging to make a browser selection; it is copied when you let
+go. A normal drag copies inside tmux, which hands the text to the browser
+through a clipboard request (OSC 52) that browsers only accept on HTTPS pages;
+on an Unraid web UI served over plain HTTP it is dropped silently. Claude's
+`c` to copy may run into the same limit. With the web UI on HTTPS (Settings →
+Management Access → Use SSL/TLS) normal drags should reach the clipboard;
+that has not been tested yet. Scrolling with
+the mouse wheel moves through the session's history; `Ctrl-b` `[` does the
+same with the keyboard (`q` to leave).
 
 ## 6. First questions
 
@@ -204,6 +238,9 @@ Code says so in the terminal shortly after start.
 - `Claude exited ... Restarting in 5 s` keeps repeating: attach and read the
   message above it; after five quick exits the wrapper stops and leaves the
   output on screen.
+- `Login expired · Please run /login`, or Remote Control is gone from the
+  app: the monthly claude.ai login has run out. Console, `Ctrl-b` `d`,
+  `claude-login` (step 5).
 - Health shows *unhealthy*: the `claude` process is gone. Restart the
   container; if it repeats, open an issue with the log.
 - Anything else: [issues](https://github.com/mygrexit/claude-unraid-manager/issues),

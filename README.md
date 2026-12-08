@@ -273,7 +273,15 @@ On first start, attach and complete the login (claude.ai subscription or
 Console account). Inside a container the browser cannot open on its own:
 press `c` to copy the login URL, open it on any device, and paste the code it
 shows back into the terminal when asked. If Claude Code asks whether to switch
-its default to auto mode, answer no to keep the permission prompts.
+its default to auto mode, answer no to keep the permission prompts. In the
+Unraid console, hold Shift while dragging to select text: tmux takes plain
+drags, and their copy only reaches the clipboard when the web UI uses HTTPS.
+
+A claude.ai login lasts about a month (29 days from sign-in; token renewals do
+not extend it). The start log shows the expiry date, leaving the session warns
+in its last week, and `claude-login --status` prints it any time. To renew:
+`Ctrl-b` `d`, then `claude-login`. It prints the URL on one line, takes the
+code and restarts Claude in the session so Remote Control reconnects.
 
 If Claude exits for any reason, it restarts after 5 seconds; press Ctrl-C
 during that pause to get a shell instead. If it keeps exiting right away, the

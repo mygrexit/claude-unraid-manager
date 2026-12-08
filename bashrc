@@ -15,6 +15,8 @@ if [ -z "${TMUX:-}" ] && [ -t 0 ] && tmux has-session -t "=${TMUX_SESSION:-main}
     echo "Detached from the Claude session (it keeps running)."
     echo "  back in:  tmux attach -t ${TMUX_SESSION:-main}"
     echo "  leave:    exit"
+    echo "  re-login: claude-login (the claude.ai login lasts about a month)"
+    claude-login --warn 2>/dev/null
   else
     echo "The Claude session has ended (container stopping, or Claude exited and is restarting)."
   fi

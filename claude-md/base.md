@@ -150,3 +150,11 @@ host /usr/local/emhttp/webGui/scripts/notify -e "Event" -s "Subject" -d "Descrip
 ```
 
 This respects whatever notification agents the user has enabled in Settings → Notification Settings.
+
+### This container's own login
+
+A claude.ai login lasts about a month; then you and Remote Control stop until
+the user logs in again. `claude-login --status` (read-only) shows when it
+expires. When it is less than a week away, tell the user: Unraid Console,
+`Ctrl-b` then `d`, then `claude-login`. Do not run `claude-login` without
+`--status` yourself; the login needs the user's browser.
