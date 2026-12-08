@@ -1,0 +1,58 @@
+# shellcheck shell=sh
+# host-scan.sh — read-only overview of the Unraid host, run on the host itself
+# (nsenter into PID 1, so every command is the host's own binary: GNU grep,
+# zpool, mdcmd, ...). Plain sh: it is passed to `sh -c`.
+#
+# One ::KEY::value line per item. Values that span several lines are joined
+# with "|" so the whole value stays on its ::KEY:: line; lists use ",".
+#
+# It must not wake spun-down disks for nothing: no directory listing under
+# /mnt/user (shfs reaches into every disk), btrfs asks the kernel for mounted
+# filesystems instead of reading every block device. SCAN_ROOT prefixes the
+# Unraid state files for tests; on the host it is empty.
+# "a,b," from the files <dir>/*.<ext>, without the extension.
+names() {
+  for f in "$1"/*."$2"; do
+    [ -e "$f" ] || continue
+    f=${f##*/}
+    printf "%s," "${f%."$2"}"
+  done
+}
+
+echo "::VERSION::$(grep -oP "(?<=version=\")[^\"]+" /etc/unraid-version 2>/dev/null)"
+echo "::HOSTNAME::$(hostname)"
+echo "::CPU::$(grep -m1 "model name" /proc/cpuinfo 2>/dev/null | cut -d: -f2 | xargs)"
+echo "::RAM::$(free -h 2>/dev/null | awk "/Mem:/{print \$2}")"
+echo "::UPTIME::$(uptime -p 2>/dev/null || uptime | sed "s/.*up /up /" | sed "s/,.*load.*//")"
+echo "::NETNS::$(readlink /proc/self/ns/net 2>/dev/null)"
+
+if command -v zpool >/dev/null 2>&1; then
+  echo "::ZFS_POOLS::$(zpool list -Ho name,size,alloc,free,health 2>/dev/null | tr "\n" "|")"
+  echo "::ZFS_DATASETS::$(zfs list -Ho name,used,avail,mountpoint 2>/dev/null | head -30 | tr "\n" "|")"
+  # -t: snapshots inherit the property and would be listed too.
+  echo "::ZFS_ENCRYPTED::$(zfs get -Ho name,value encryption -t filesystem,volume 2>/dev/null | grep -v "off$" | awk "{print \$1}" | tr "\n" ",")"
+fi
+if command -v btrfs >/dev/null 2>&1; then
+  # Mounted filesystems only, from the kernel: without --mounted, btrfs reads
+  # every block device. Device lines included; loop-backed images (docker.img,
+  # libvirt.img) are filtered out later.
+  echo "::BTRFS::$(btrfs filesystem show --mounted 2>/dev/null | tr "\n" "|")"
+fi
+echo "::ARRAY_STATE::$(mdcmd status 2>/dev/null | grep -E "^mdState=|^mdNumDisks=" | tr "\n" "|")"
+# Share names from emhttp's state file (RAM); before emhttp has written it,
+# from the share configs on the flash drive. Both name the same shares.
+shares=$(sed -n 's/^\["\{0,1\}\([^]"]*\)"\{0,1\}\]$/\1/p' "${SCAN_ROOT:-}/var/local/emhttp/shares.ini" 2>/dev/null)
+[ -n "$shares" ] || shares=$(names "${SCAN_ROOT:-}/boot/config/shares" cfg | tr "," "\n")
+echo "::SHARES::$(printf "%s\n" "$shares" | sed "/^$/d" | tr "\n" ",")"
+echo "::POOLS::$(names /boot/config/pools cfg)"
+
+if command -v virsh >/dev/null 2>&1; then
+  # name:state per VM (names may contain spaces, states never contain ":").
+  echo "::VMS::$(virsh list --all --name 2>/dev/null | grep -v "^$" | while IFS= read -r vm; do echo "$vm:$(virsh domstate "$vm" 2>/dev/null)"; done | tr "\n" "|")"
+fi
+
+echo "::PLUGINS::$(names /boot/config/plugins plg)"
+# User Scripts plugin: one folder per script, optional name and description files.
+# Emits folder:display-name:description per script.
+echo "::USERSCRIPTS::$(for d in /boot/config/plugins/user.scripts/scripts/*/; do [ -d "$d" ] || continue; f=$(basename "$d"); n=$(head -c 80 "$d/name" 2>/dev/null | tr -d "\n|:"); printf "%s:%s:%s\n" "$f" "${n:-$f}" "$(head -c 120 "$d/description" 2>/dev/null | tr "\n|" "  ")"; done | tr "\n" "|")"
+echo "::NETWORK::$(ip -br addr show 2>/dev/null | grep -v "^lo " | awk "{print \$1,\$2,\$3}" | tr "\n" ",")"

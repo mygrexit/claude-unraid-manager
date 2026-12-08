@@ -30,6 +30,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # Ship the base CLAUDE.md, snippets, generator and helpers inside the image.
 COPY claude-md/            /usr/local/share/claude-unraid-manager/claude-md/
+COPY host-scan.sh          /usr/local/share/claude-unraid-manager/host-scan.sh
 COPY tmux.conf             /usr/local/share/claude-unraid-manager/tmux.conf
 # Interactive shells (Console button, docker exec -it ... bash) attach to the
 # Claude session. System-wide so it applies regardless of the persisted home.

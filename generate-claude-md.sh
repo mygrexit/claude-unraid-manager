@@ -36,43 +36,9 @@ EOF
 fi
 
 # ── Host scan script ─────────────────────────────────────────────────────────
-# Runs on the Unraid host through the `host` wrapper (nsenter into PID 1), so
-# every command below is the host's own binary (GNU grep, zpool, mdcmd, ...).
-# One ::KEY::value line per item. Values that span several lines are joined
-# with "|" so the whole value stays on its ::KEY:: line; lists use ",".
-read -r -d '' SCAN_SCRIPT <<'EOF' || true
-echo "::VERSION::$(grep -oP "(?<=version=\")[^\"]+" /etc/unraid-version 2>/dev/null)"
-echo "::HOSTNAME::$(hostname)"
-echo "::CPU::$(grep -m1 "model name" /proc/cpuinfo 2>/dev/null | cut -d: -f2 | xargs)"
-echo "::RAM::$(free -h 2>/dev/null | awk "/Mem:/{print \$2}")"
-echo "::UPTIME::$(uptime -p 2>/dev/null || uptime | sed "s/.*up /up /" | sed "s/,.*load.*//")"
-echo "::NETNS::$(readlink /proc/self/ns/net 2>/dev/null)"
-
-if command -v zpool >/dev/null 2>&1; then
-  echo "::ZFS_POOLS::$(zpool list -Ho name,size,alloc,free,health 2>/dev/null | tr "\n" "|")"
-  echo "::ZFS_DATASETS::$(zfs list -Ho name,used,avail,mountpoint 2>/dev/null | head -30 | tr "\n" "|")"
-  # -t: snapshots inherit the property and would be listed too.
-  echo "::ZFS_ENCRYPTED::$(zfs get -Ho name,value encryption -t filesystem,volume 2>/dev/null | grep -v "off$" | awk "{print \$1}" | tr "\n" ",")"
-fi
-if command -v btrfs >/dev/null 2>&1; then
-  # Full output incl. device lines; loop-backed images are filtered out later.
-  echo "::BTRFS::$(btrfs filesystem show 2>/dev/null | tr "\n" "|")"
-fi
-echo "::ARRAY_STATE::$(mdcmd status 2>/dev/null | grep -E "^mdState=|^mdNumDisks=" | tr "\n" "|")"
-echo "::SHARES::$(ls /mnt/user/ 2>/dev/null | tr "\n" ",")"
-echo "::POOLS::$(ls /boot/config/pools/*.cfg 2>/dev/null | xargs -r -I{} basename {} .cfg | tr "\n" ",")"
-
-if command -v virsh >/dev/null 2>&1; then
-  # name:state per VM (names may contain spaces, states never contain ":").
-  echo "::VMS::$(virsh list --all --name 2>/dev/null | grep -v "^$" | while IFS= read -r vm; do echo "$vm:$(virsh domstate "$vm" 2>/dev/null)"; done | tr "\n" "|")"
-fi
-
-echo "::PLUGINS::$(ls /boot/config/plugins/*.plg 2>/dev/null | xargs -r -I{} basename {} .plg | tr "\n" ",")"
-# User Scripts plugin: one folder per script, optional name and description files.
-# Emits folder:display-name:description per script.
-echo "::USERSCRIPTS::$(for d in /boot/config/plugins/user.scripts/scripts/*/; do [ -d "$d" ] || continue; f=$(basename "$d"); n=$(head -c 80 "$d/name" 2>/dev/null | tr -d "\n|:"); printf "%s:%s:%s\n" "$f" "${n:-$f}" "$(head -c 120 "$d/description" 2>/dev/null | tr "\n|" "  ")"; done | tr "\n" "|")"
-echo "::NETWORK::$(ip -br addr show 2>/dev/null | grep -v "^lo " | awk "{print \$1,\$2,\$3}" | tr "\n" ",")"
-EOF
+# host-scan.sh runs on the Unraid host through the `host` wrapper (nsenter
+# into PID 1) and prints one ::KEY::value line per item; see that file.
+SCAN_SCRIPT=$(cat "$SHARE/host-scan.sh")
 
 SCAN=""
 # First line of a ::KEY:: entry (values never contain newlines, see above).

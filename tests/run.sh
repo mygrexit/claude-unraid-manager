@@ -16,6 +16,7 @@ expect_not_contains() { if grep -qF -- "$2" "$1"; then fail "unexpected: $2"; el
 # ── Fixtures ─────────────────────────────────────────────────────────────────
 mkdir -p "$TMP/bin" "$TMP/share"
 cp -r "$ROOT/claude-md" "$TMP/share/"
+cp "$ROOT/host-scan.sh" "$TMP/share/"
 cp "$ROOT/host" "$TMP/bin/host"
 chmod +x "$TMP/bin/host"
 
@@ -236,6 +237,28 @@ expect_contains "$TMP/CLAUDE.md" "Nothing from the host is mounted"
 expect_contains "$TMP/CLAUDE.md" "Boot Configuration (not mounted)"
 expect_contains "$TMP/CLAUDE.md" "### Network Mode"
 expect_contains "$TMP/CLAUDE.md" "## Custom"
+
+# ── host-scan.sh itself: no needless disk access ─────────────────────────────
+# Runs locally with fake commands; SCAN_ROOT points the Unraid state files at
+# fixtures. btrfs must ask only for mounted filesystems, and share names must
+# not come from listing /mnt/user (that reaches into every disk).
+echo "host-scan.sh"
+SR="$TMP/scanroot"; mkdir -p "$SR/var/local/emhttp" "$SR/boot/config/shares" "$TMP/scanbin"
+printf '#!/bin/sh\necho "$*" >> "%s/btrfs-calls"\necho "Label: none  uuid: 1"\n' "$TMP" > "$TMP/scanbin/btrfs"
+chmod +x "$TMP/scanbin/btrfs"
+printf '["appdata"]\nname="appdata"\n["my media"]\nname="my media"\n' > "$SR/var/local/emhttp/shares.ini"
+: > "$SR/boot/config/shares/from-flash.cfg"
+scan() { SCAN_ROOT="$SR" PATH="$TMP/scanbin:$PATH" sh "$ROOT/host-scan.sh" 2>/dev/null; }
+out=$(scan)
+case "$out" in *"::SHARES::appdata,my media,"*) pass "shares from emhttp state" ;; *) fail "shares: $(printf '%s' "$out" | grep SHARES)" ;; esac
+if [ "$(cat "$TMP/btrfs-calls")" = "filesystem show --mounted" ]; then pass "btrfs: mounted filesystems only"; else fail "btrfs called as: $(cat "$TMP/btrfs-calls")"; fi
+rm "$SR/var/local/emhttp/shares.ini"
+case "$(scan)" in *"::SHARES::from-flash,"*) pass "shares from the flash configs as fallback" ;; *) fail "shares fallback" ;; esac
+if grep -v '^ *#' "$ROOT/host-scan.sh" | grep -q '/mnt/user'; then
+  fail "host-scan.sh touches /mnt/user"
+else
+  pass "host-scan.sh does not touch /mnt/user"
+fi
 
 # ── Guard hook ───────────────────────────────────────────────────────────────
 echo "guard: blocked commands"
