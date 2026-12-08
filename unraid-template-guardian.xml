@@ -23,6 +23,9 @@ The rules are built into the image. Editing this template cannot widen them. It 
 **Setup**
 Install it before claude-unraid-manager, with autostart on, and keep it above claude-unraid-manager in the Docker tab so it starts first. Nothing to change in this template.</Overview>
   <Changes>
+### 0.2.0-beta.2 (2026-12-09)
+- Shorter description. The guardian itself is unchanged.
+
 ### 0.2.0-beta.1 (2026-12-08)
 - First release. Socket proxy idea and first version: drxen00 (PR #6).
 </Changes>

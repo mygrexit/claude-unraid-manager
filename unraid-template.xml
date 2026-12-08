@@ -35,16 +35,15 @@ Remove the Guardian path and add a path /var/run/docker.sock → /var/run/docker
 **Beta**
 Tested on the author's two Unraid 7.3.3 servers (ZFS pools). Needs an Anthropic account: a claude.ai subscription (also for the phone) or an API key. The author accepts no liability for data loss or misconfiguration.</Overview>
   <Changes>
+### 0.2.0-beta.2 (2026-12-09)
+- Permission prompts in plain words: the description says what changes, on what, what you will notice and whether it can be undone. The guard's reasons say what to check. With Language set, both come in that language.
+- User Scripts in CLAUDE.md: descriptions without HTML, and the cron line only for custom schedules. From drxen00's fork.
+- Template: how to run with full access instead of the guardian, and a shorter description.
+
 ### 0.2.0-beta.1 (2026-12-08)
 - New companion app claude-unraid-manager-guardian (same image, second container). It holds the Docker socket and lets Claude only list containers, read logs and stats, start, stop and restart; container inspect (passwords in container settings), exec, create, remove and pull are refused. Host details come from its fixed read-only scan; `host-status` asks it for a fresh one. New installs use it by default. Idea and first version of the socket proxy: drxen00 (PR #6).
 - Existing installs keep the raw Docker socket after this update and work as before (full access). To switch, install the guardian and swap one path: https://github.com/mygrexit/claude-unraid-manager#switching-to-the-guardian
 - The host scan now reads SMART health for every disk and every btrfs filesystem. It wakes spun-down disks for that; it runs once per container start and when Claude runs `host-status`.
-
-### 0.1.0-beta.8 (2026-10-15)
-- Guard: cron and `at` entries, and `emcmd` (Unraid's web-API command), made through `host` ask first; they would run outside the read-only view of the flash drive. `busybox` and `smbclient` are recognised like `mount` and the other network tools.
-
-### 0.1.0-beta.7 (2026-10-15)
-- Fixes a way around the read-only flash drive for host commands: a MOUNTINFO variable set in the session shell could make `host` skip the read-only remount. `host` now ignores it.
 
 Older changes: https://github.com/mygrexit/claude-unraid-manager/releases
 </Changes>
