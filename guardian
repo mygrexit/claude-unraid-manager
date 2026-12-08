@@ -79,7 +79,7 @@ children+=($!)
 # (end of its input), wait for the scan's reply instead of socat's default
 # half second; a scan is bounded by HOST_SCAN_TIMEOUT. At most 8
 # connections at a time.
-socat -t 150 "UNIX-LISTEN:$DIR/scan.sock,fork,max-children=8,mode=0600,unlink-early" EXEC:/usr/local/bin/guardian-scan &
+socat -t 300 "UNIX-LISTEN:$DIR/scan.sock,fork,max-children=8,mode=0600,unlink-early" EXEC:/usr/local/bin/guardian-scan &
 children+=($!)
 
 echo $$ > "$PIDFILE"

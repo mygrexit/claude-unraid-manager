@@ -1,7 +1,7 @@
 #!/bin/bash
 # host-status — current, read-only overview of the Unraid host for debugging:
 # system, ZFS pools with full `zpool status`, btrfs, array state with parity
-# check and per-disk status, SMART health of the disks that are awake, pools,
+# check and per-disk status, SMART health per disk, pools,
 # shares, VMs, plugins, network.
 #
 #   host-status          scan now (or reuse a scan younger than a minute)
@@ -18,9 +18,9 @@ set -uo pipefail
 
 SHARE="${CLAUDE_MD_SHARE:-/usr/local/share/claude-unraid-manager}"
 SOCK="${GUARDIAN_DIR:-/run/guardian}/scan.sock"
-# The guardian bounds a scan to 60 s, plus a scan another request started.
-WAIT="${HOST_SCAN_WAIT:-130}"
-case "$WAIT" in ''|*[!0-9]*) WAIT=130 ;; esac
+# The guardian bounds a scan to 120 s, plus a scan another request started.
+WAIT="${HOST_SCAN_WAIT:-250}"
+case "$WAIT" in ''|*[!0-9]*) WAIT=250 ;; esac
 
 if [ $# -gt 0 ]; then
   echo "usage: host-status" >&2
@@ -68,7 +68,7 @@ at=$(get SCAN_AT)
   block "ZFS pools (name size alloc free health):" "$(lines ZFS_POOLS)"
   block "zpool status:" "$(lines ZFS_STATUS)"
   # Loop-backed images (docker.img, libvirt.img) are not storage.
-  block "btrfs (mounted):" "$(get BTRFS | tr '|' '\n' | awk '
+  block "btrfs:" "$(get BTRFS | tr '|' '\n' | awk '
     BEGIN { RS = ""; FS = "\n" }
     { keep = 0
       for (i = 1; i <= NF; i++) if ($i ~ /path \/dev\// && $i !~ /path \/dev\/loop/) keep = 1
@@ -83,7 +83,7 @@ at=$(get SCAN_AT)
     END { for (i = 1; i <= n; i++) { s = order[i]
             if (v[s, "rdevName"] == "" && v[s, "rdevStatus"] ~ /^(DISK_NP|)$/) continue
             printf "slot %s: %s %s, errors %s\n", s, v[s, "rdevName"], v[s, "rdevStatus"], v[s, "rdevNumErrors"] } }')"
-  block "SMART (disk: model, health, counters; standby = asleep, not woken for this):" "$(lines SMART | awk -F: '
+  block "SMART (disk: model, health, counters):" "$(lines SMART | awk -F: '
     NF >= 4 { printf "%s: %s, %s, %s\n", $1, $2, $3, $4; next }
     { printf "%s: %s\n", $1, $2 }')"
   block "Pools:" "$(csv POOLS)"

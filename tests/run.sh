@@ -347,11 +347,11 @@ printf '["appdata"]\nname="appdata"\n["my media"]\nname="my media"\n' > "$SR/var
 scan() { SCAN_ROOT="$SR" PATH="$TMP/scanbin:$PATH" sh "$ROOT/host-scan.sh" 2>/dev/null; }
 out=$(scan)
 case "$out" in *"::SHARES::appdata,my media,"*) pass "shares from emhttp state" ;; *) fail "shares: $(printf '%s' "$out" | grep SHARES)" ;; esac
-if [ "$(cat "$TMP/btrfs-calls")" = "filesystem show --mounted" ]; then pass "btrfs: mounted filesystems only"; else fail "btrfs called as: $(cat "$TMP/btrfs-calls")"; fi
+if [ "$(cat "$TMP/btrfs-calls")" = "filesystem show" ]; then pass "btrfs: every filesystem, mounted or not"; else fail "btrfs called as: $(cat "$TMP/btrfs-calls")"; fi
 rm "$SR/var/local/emhttp/shares.ini"
 case "$(scan)" in *"::SHARES::from-flash,"*) pass "shares from the flash configs as fallback" ;; *) fail "shares fallback" ;; esac
-# SMART: every disk, sleeping ones not woken (-n standby), ATA and NVMe
-# counters, devices without SMART marked, no loop or optical devices.
+# SMART: every disk (sleeping ones too), ATA and NVMe counters, devices
+# without SMART marked, no loop or optical devices.
 printf '#!/bin/sh\nprintf "sda disk\\nsdb disk\\nsdc disk\\nnvme0n1 disk\\nloop0 loop\\nsr0 rom\\n"\n' > "$TMP/scanbin/lsblk"
 cat > "$TMP/scanbin/smartctl" <<EOF
 #!/bin/sh
@@ -369,7 +369,7 @@ ID# ATTRIBUTE_NAME          FLAG     VALUE WORST THRESH TYPE      UPDATED  WHEN_
 199 UDMA_CRC_Error_Count    0x000a   200   200   000    Old_age   Always       -       0
 OUT
   ;;
-  *sdc) echo "Device is in STANDBY mode, exit(113)"; exit 113 ;;
+  *sdc) sleep 1; printf 'Device Model:     ST4000\nSMART overall-health self-assessment test result: PASSED\n' ;;
   *nvme0n1) cat <<'OUT'
 Model Number:                       Samsung SSD 980 PRO 2TB
 SMART overall-health self-assessment test result: FAILED!
@@ -386,18 +386,18 @@ chmod +x "$TMP/scanbin/smartctl" "$TMP/scanbin/lsblk"
 smart=$(scan | sed -n 's/^::SMART:://p')
 case "$smart" in *"sdb:WDC WD80EFAX-68KNBN0:PASSED:realloc=0 pending=8 crc=0 temp=35 hours=38211|"*) pass "SMART: ATA counters" ;; *) fail "SMART ATA: $smart" ;; esac
 case "$smart" in *"nvme0n1:Samsung SSD 980 PRO 2TB:FAILED!:crit_warn=0x04 temp=41 hours=12345 used=3% media_err=0|"*|*"nvme0n1:Samsung SSD 980 PRO 2TB:FAILED!:crit_warn=0x04 temp=41 used=3% hours=12345 media_err=0|"*) pass "SMART: NVMe counters" ;; *) fail "SMART NVMe: $smart" ;; esac
-case "$smart" in *"sdc:standby|"*) pass "SMART: sleeping disk listed as standby" ;; *) fail "SMART standby: $smart" ;; esac
+case "$smart" in *"sdc:ST4000:PASSED:|"*) pass "SMART: a slow (spinning up) disk is read too" ;; *) fail "SMART slow disk: $smart" ;; esac
 case "$smart" in *"sda:unavailable|"*) pass "SMART: device without SMART marked" ;; *) fail "SMART unavailable: $smart" ;; esac
 case "$smart" in *loop0*|*sr0*) fail "SMART: loop/optical listed" ;; *) pass "SMART: disks only" ;; esac
-if grep -v -- '-n standby' "$TMP/smartctl-calls" | grep -q .; then fail "smartctl called without -n standby"; else pass "smartctl always with -n standby"; fi
+if [ "$(grep -c . "$TMP/smartctl-calls")" = 4 ]; then pass "smartctl once per disk"; else fail "smartctl calls: $(cat "$TMP/smartctl-calls")"; fi
 # host-status lays it out per disk; CLAUDE.md names only the unhealthy ones.
 printf '::SCAN_AT::%s\n::HOSTNAME::tower\n::SMART::%s\n' "$(date +%s)" "$smart" > "$TMP/smart-scan"
 mkdir -p "$TMP/smartbin"
 printf '#!/bin/sh\ncat "%s"\n' "$TMP/smart-scan" > "$TMP/smartbin/host"; chmod +x "$TMP/smartbin/host"
 out=$(env -u DOCKER_HOST DOCKER_SOCK="$TMP/docker.sock" CLAUDE_MD_SHARE="$TMP/share" PATH="$TMP/smartbin:$PATH" bash "$ROOT/host-status" 2>&1)
-case "$out" in *"sdb: WDC WD80EFAX-68KNBN0, PASSED, realloc=0 pending=8"*"sdc: standby"*) pass "host-status: SMART per disk" ;; *) fail "host-status SMART: $out" ;; esac
+case "$out" in *"sda: unavailable"*"sdb: WDC WD80EFAX-68KNBN0, PASSED, realloc=0 pending=8"*) pass "host-status: SMART per disk" ;; *) fail "host-status SMART: $out" ;; esac
 write_scan "net:[1]"
-echo "::SMART::sdb:WDC WD80:PASSED:realloc=0|nvme0n1:Samsung 980:FAILED!:crit_warn=0x04|sdc:standby|" >> "$TMP/scan.txt"
+echo "::SMART::sdb:WDC WD80:PASSED:realloc=0|nvme0n1:Samsung 980:FAILED!:crit_warn=0x04|sda:unavailable|" >> "$TMP/scan.txt"
 rm -f "$TMP/CLAUDE.md"; run_generator
 expect_contains "$TMP/CLAUDE.md" "**SMART warnings:** nvme0n1 (Samsung 980: FAILED!)"
 expect_not_contains "$TMP/CLAUDE.md" "sdb (WDC"

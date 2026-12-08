@@ -82,7 +82,7 @@ read_guardian_scan() {
     sleep 1
   done
   [ -S "$sock" ] || return 0
-  echo cached | timeout 135 socat -t 130 - "UNIX-CONNECT:$sock" 2>/dev/null || true
+  echo cached | timeout 255 socat -t 250 - "UNIX-CONNECT:$sock" 2>/dev/null || true
 }
 
 list_containers() {

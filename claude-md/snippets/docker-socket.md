@@ -12,5 +12,5 @@ host sh -c 'ls /boot/config/plugins/*.plg'
 
 `host-status` prints a fresh read-only overview of the host (system, ZFS
 pools with `zpool status`, btrfs, array with parity check and per-disk
-status, shares, VMs, plugins, network) in one call. It can wake spun-down
-disks; use it when debugging, not routinely.
+status, SMART health per disk, shares, VMs, plugins, network) in one call.
+It wakes spun-down disks; use it when debugging, not routinely.

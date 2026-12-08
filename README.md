@@ -106,7 +106,7 @@ On every start, a discovery script scans the host and generates a `CLAUDE.md` in
 
 Claude reads this file at the start of a session and should work from it. The scan is a snapshot from container start; for the current state while debugging, Claude runs `host-status` (with the raw socket also `host …` commands).
 
-The scan avoids waking spun-down disks for nothing: btrfs is asked only for mounted filesystems (`btrfs filesystem show --mounted`; without it every block device is read), and share names come from Unraid's state in RAM instead of a listing of `/mnt/user`, which reaches into every array disk. There is no periodic scan.
+The scan runs rarely, so it reads what it needs even from spun-down disks: SMART health of every disk and every btrfs filesystem wake them. SMART is read from all disks at once, so they spin up together. Share names come from Unraid's state in RAM instead of a listing of `/mnt/user`. There is no periodic scan.
 
 ## Security Model
 
@@ -174,17 +174,18 @@ built into the image and pinned by digest, with the allowlist in
   (`docker top`). The filter cannot redact responses.
 
 **`scan.sock`: a read-only overview of the host.** One fixed scan
-(`host-scan.sh`): Unraid version, CPU, RAM, ZFS pools with `zpool status`,
-mounted btrfs filesystems, array state with parity check and per-disk status
+(`host-scan.sh`): Unraid version, CPU, RAM, SMART health per disk, ZFS
+pools with `zpool status`, btrfs filesystems, array state with parity check and per-disk status
 from the md driver, pools, shares, VMs, plugins, User Scripts, network
 interfaces.
 
 - **When:** once when the guardian starts (at boot the array is coming up and
   the disks spin anyway), and when Claude runs `host-status`; a scan younger
   than a minute is reused. claude-unraid-manager's own start takes the last
-  scan as it is, so restarting it does not wake disks. No timer. A scan on
-  request can wake spun-down disks, so Claude is told to use it while
-  debugging, not routinely.
+  scan as it is, so restarting it does not wake disks. No timer. A scan
+  wakes spun-down disks (SMART, btrfs), so Claude is told to use it while
+  debugging, not routinely. An update of the image restarts the guardian and
+  so also scans once.
 - **Boundary:** the guardian is privileged with the host's PID namespace for
   this scan (it enters the host's namespaces, like `host` does). Claude can
   only ask for a scan: the request is one word (`cached` or `fresh`), nothing

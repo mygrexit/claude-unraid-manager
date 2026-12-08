@@ -23,8 +23,9 @@ CACHE="${HOST_SCAN_CACHE:-/dev/shm/claude-guardian-scan}"
 SCRIPT="${HOST_SCAN_SCRIPT:-/usr/local/share/claude-unraid-manager/host-scan.sh}"
 MIN_INTERVAL="${HOST_SCAN_MIN_INTERVAL:-60}"
 case "$MIN_INTERVAL" in ''|*[!0-9]*) MIN_INTERVAL=60 ;; esac
-TIMEOUT="${HOST_SCAN_TIMEOUT:-60}"
-case "$TIMEOUT" in ''|0|*[!0-9]*) TIMEOUT=60 ;; esac
+# Spinning up sleeping disks for SMART takes a while.
+TIMEOUT="${HOST_SCAN_TIMEOUT:-120}"
+case "$TIMEOUT" in ''|0|*[!0-9]*) TIMEOUT=120 ;; esac
 # How to reach the host; tests replace it with a plain shell.
 read -r -a ENTER <<< "${HOST_SCAN_ENTER:-nsenter -t 1 -m -u -i -n -p --}"
 
