@@ -30,7 +30,7 @@ fi
 scan=""
 case "$("$(dirname "$0")/docker-mode")" in
   full)
-    scan="::SCAN_AT::$(date +%s)"$'\n'"$(host sh -c "$(cat "$SHARE/host-scan.sh")" 2>/dev/null)" ;;
+    scan="::SCAN_AT::$(date +%s)"$'\n'"$(timeout -k 5 "$WAIT" host sh -c "$(cat "$SHARE/host-scan.sh")" 2>/dev/null)" ;;
   proxy)
     if [ ! -S "$SOCK" ]; then
       echo "host-status: no guardian scan socket at $SOCK. Is the claude-unraid-manager-guardian container running, and /var/run/claude-guardian mounted at ${SOCK%/*} (see the template)?" >&2

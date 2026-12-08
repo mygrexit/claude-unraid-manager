@@ -61,7 +61,8 @@ WORKDIR /workspace
 
 # The same image runs as claude-unraid-manager and as its guardian
 # (`guardian`); the check knows both.
-HEALTHCHECK --interval=30s --timeout=5s --start-period=120s --retries=3 \
+# The start period covers a first host scan that spins up sleeping disks.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=300s --retries=3 \
   CMD ["/usr/local/bin/healthcheck"]
 
 LABEL org.opencontainers.image.source="https://github.com/mygrexit/claude-unraid-manager" \

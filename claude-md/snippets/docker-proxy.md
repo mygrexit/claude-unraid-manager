@@ -28,7 +28,7 @@ contain secrets an app writes there; never repeat a secret value.
 
 `host` is not available in this mode: it starts a privileged helper
 container, which the proxy refuses. The host details below come from the
-guardian's fixed, read-only scan, made when the guardian started.
+guardian's fixed, read-only scan, made when this container started.
 
 For the current state of the host while debugging (system, ZFS pools with
 full `zpool status`, btrfs, array with parity check and per-disk status,

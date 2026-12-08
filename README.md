@@ -172,6 +172,11 @@ built into the image and pinned by digest, with the allowlist in
 - **Still visible through it:** whatever an app writes to its log, a
   container's command line and labels (`docker ps`), and process arguments
   (`docker top`). The filter cannot redact responses.
+- **Still possible through it:** the filter matches paths, not query
+  parameters. Stop and restart take `signal` and `t` (API 1.42+), so instead
+  of a plain stop they can send another signal (as `docker kill -s` would)
+  or wait without a timeout. That is no more access than stopping the
+  container, but more than the word "stop" suggests.
 
 **`scan.sock`: a read-only overview of the host.** One fixed scan
 (`host-scan.sh`): Unraid version, CPU, RAM, SMART health per disk, ZFS

@@ -22,11 +22,6 @@ DOCKER_MODE=$(DOCKER_SOCK="$DOCKER_SOCK" docker-mode 2>/dev/null || echo none)
 MARKER_START="## Detected Environment"
 MARKER_CUSTOM="## Custom"
 
-# ── Preserve user's custom section if it exists ──────────────────────────────
-CUSTOM_SECTION=""
-if [ -f "$DEST_FINAL" ] && grep -q "^$MARKER_CUSTOM" "$DEST_FINAL"; then
-  CUSTOM_SECTION=$(sed -n "/^$MARKER_CUSTOM/,\$p" "$DEST_FINAL")
-fi
 
 # ── Write the base rules ────────────────────────────────────────────────────
 cp "$BASE" "$DEST"
@@ -119,7 +114,9 @@ list_containers() {
       grep -q '^::HOSTNAME::.' <<< "$SCAN" || SCAN=""
     else
       cat "$SNIP/docker-socket.md"
-      SCAN=$(host sh -c "$SCAN_SCRIPT" 2>/dev/null) || SCAN=""
+      # Bounded like the guardian's scan: a hanging disk must not keep Claude
+      # from starting.
+      SCAN=$(timeout -k 5 150 host sh -c "$SCAN_SCRIPT" 2>/dev/null) || SCAN=""
     fi
 
     if [ -z "$SCAN" ] && [ "$DOCKER_MODE" = proxy ]; then
@@ -216,7 +213,7 @@ list_containers() {
 
       # SMART: only disks whose health is not PASSED/OK, so a failing disk is
       # seen at the start of a session; details through host-status.
-      SMART_BAD=$(lines SMART | awk -F: 'NF >= 4 && $3 != "PASSED" && $3 != "OK" { printf "%s%s (%s: %s)", sep, $1, $2, $3; sep = ", " }')
+      SMART_BAD=$(lines SMART | awk -F: 'NF >= 4 && $3 != "PASSED" && $3 != "OK" && $3 != "unknown" { printf "%s%s (%s: %s)", sep, $1, $2, $3; sep = ", " }')
       if [ -n "$SMART_BAD" ]; then
         echo "**SMART warnings:** ${SMART_BAD}. Tell the user; \`host-status\` shows the counters."
         echo ""
@@ -321,7 +318,7 @@ list_containers() {
   else
     echo "**No Docker access.** Cannot see containers or scan the host."
     echo "Expected: the claude-unraid-manager-guardian container running, and its directory mounted at \`$GUARDIAN_DIR\` (see the template). Tell the user to check the guardian in the Docker tab."
-    if [ -n "${DOCKER_HOST:-}" ]; then
+    if [[ "${DOCKER_HOST:-}" == unix://* ]]; then
       echo ""
       echo "_This was the state when this file was written. If the guardian starts later (at boot it may start after this container), this section is rewritten as soon as it is reachable. Before telling the user Docker is unavailable, run \`docker ps\`: if it works, the guardian is up; use \`host-status\` for the host._"
     fi
@@ -424,6 +421,12 @@ list_containers() {
 } >> "$DEST"
 
 # ── Append user's custom section (or create an empty one) ────────────────────
+# Read only now, after the scan: the file may have been edited meanwhile
+# (a refresh runs while Claude works).
+CUSTOM_SECTION=""
+if [ -f "$DEST_FINAL" ] && grep -q "^$MARKER_CUSTOM" "$DEST_FINAL"; then
+  CUSTOM_SECTION=$(sed -n "/^$MARKER_CUSTOM/,\$p" "$DEST_FINAL")
+fi
 echo "" >> "$DEST"
 if [ -n "$CUSTOM_SECTION" ]; then
   echo "$CUSTOM_SECTION" >> "$DEST"
@@ -437,5 +440,9 @@ They will be preserved when the container restarts.
 EOF
 fi
 
-mv -f "$DEST" "$DEST_FINAL"
+# A symlink or a bind-mounted file cannot be replaced by a rename; write
+# through it instead.
+if [ -L "$DEST_FINAL" ] || ! mv -f "$DEST" "$DEST_FINAL" 2>/dev/null; then
+  cat "$DEST" > "$DEST_FINAL"
+fi
 echo "CLAUDE.md generated at $DEST_FINAL"

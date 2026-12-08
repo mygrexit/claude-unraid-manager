@@ -97,8 +97,11 @@ if [ "$DOCKER_MODE" = none ]; then
   case "${DOCKER_HOST:-}" in
     unix://*)
       ( while [ "$(docker-mode)" = none ]; do sleep 5; done
-        echo "Docker: the guardian is reachable now; CLAUDE.md refreshed."
-        /usr/local/bin/generate-claude-md.sh >/dev/null ) & ;;
+        if /usr/local/bin/generate-claude-md.sh >/dev/null; then
+          echo "Docker: the guardian is reachable now; CLAUDE.md refreshed."
+        else
+          echo "Docker: the guardian is reachable now, but CLAUDE.md could not be refreshed."
+        fi ) & ;;
   esac
 fi
 

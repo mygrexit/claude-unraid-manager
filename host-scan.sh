@@ -32,16 +32,21 @@ if command -v smartctl >/dev/null 2>&1; then
   # Per disk "name:model:health:key=value …" with the counters that predict a
   # failure; "name:unavailable" when a device has no SMART (USB flash drive).
   # Shown by host-status; disks that are not healthy also in CLAUDE.md.
-  disks=$(lsblk -dno NAME,TYPE 2>/dev/null | awk '$2 == "disk" && $1 !~ /^(loop|zram|nbd|md)/ {print $1}')
+  # Physical devices only: zvols (zd*), loop, md and the like have no
+  # /sys/block/<name>/device.
+  disks=$(lsblk -dno NAME,TYPE 2>/dev/null | awk '$2 == "disk" {print $1}' | while read -r d; do
+    [ -e "${SCAN_ROOT:-}/sys/block/$d/device" ] && echo "$d"; done)
+  # A failing disk can block smartctl for minutes; the scan has its own limit.
+  to=""; command -v timeout >/dev/null 2>&1 && to="timeout 90"
   smart=""
   if t=$(mktemp -d 2>/dev/null); then
-    for d in $disks; do smartctl -i -H -A "/dev/$d" > "$t/$d" 2>/dev/null & done
+    for d in $disks; do $to smartctl -i -H -A "/dev/$d" > "$t/$d" 2>/dev/null & done
     wait
     for d in $disks; do
       smart="$smart$(awk -v d="$d" '
         BEGIN { health = "" }
         /^(Device Model|Model Number|Product):/ { m = $0; sub(/^[^:]*:[ \t]*/, "", m); model = m }
-        /overall-health self-assessment test result:/ || /^SMART Health Status:/ { health = $NF }
+        /overall-health self-assessment test result:/ || /^SMART Health Status:/ { h = $0; sub(/^[^:]*:[ \t]*/, "", h); gsub(/[:|]/, " ", h); health = h }
         $1 ~ /^[0-9]+$/ && NF >= 10 { raw[$2] = $10 }
         /^Critical Warning:/ { kv = kv " crit_warn=" $NF }
         /^Percentage Used:/ { kv = kv " used=" $NF }
