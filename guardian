@@ -1,0 +1,100 @@
+#!/bin/bash
+# guardian — entrypoint of the claude-unraid-manager-guardian container
+# (unraid-template-guardian.xml): this image, started with `guardian`.
+#
+# It holds the real Docker socket and gives claude-unraid-manager two unix
+# sockets in $GUARDIAN_DIR (on the host /var/run/claude-guardian, which the
+# manager mounts read-only):
+#
+#   docker.sock  the Docker API, filtered by wollomatic/socket-proxy with the
+#                allowlist below: list containers and images, read logs and
+#                stats, start, stop and restart. Everything else is refused,
+#                container inspect too (it shows every container's
+#                environment, where passwords live).
+#   scan.sock    one fixed, read-only scan of the host (host-scan.sh), see
+#                guardian-scan.
+#
+# The rules live here, in the image, not in the template: an update brings
+# new rules, and a template edit cannot widen them. Anyone who wants more
+# mounts the raw socket into the manager instead (full mode, see the README).
+#
+# The guardian is privileged with --pid=host only for the scan (it enters the
+# host's namespaces). The proxy runs without any capabilities. Nothing the
+# manager can write is read here: its mount of the directory is read-only.
+# If either service stops, the guardian exits and Docker restarts it.
+set -uo pipefail
+
+DIR="${GUARDIAN_DIR:-/guardian}"
+RAW="${GUARDIAN_DOCKER_SOCK:-/var/run/docker.sock}"
+LOGLEVEL="${GUARDIAN_LOGLEVEL:-INFO}"
+case "$LOGLEVEL" in DEBUG|INFO|WARN|ERROR) ;; *) LOGLEVEL=INFO ;; esac
+PIDFILE=/dev/shm/claude-guardian.pid
+
+if [ ! -S "$RAW" ]; then
+  echo "guardian: no Docker socket at $RAW; mount /var/run/docker.sock (see the template)." >&2
+  exit 1
+fi
+if [ ! -d "$DIR" ]; then
+  echo "guardian: $DIR is missing; mount /var/run/claude-guardian there (see the template)." >&2
+  exit 1
+fi
+
+# ── Allowlist ────────────────────────────────────────────────────────────────
+# Regexes, anchored by the proxy. API versions below 1.24 are not matched:
+# there, `start` accepted a HostConfig (new mounts, privileges).
+API='(/v1\.(2[4-9]|[3-9][0-9]))?'
+NAME='[a-zA-Z0-9][a-zA-Z0-9_.-]*'
+IMG='[a-zA-Z0-9][a-zA-Z0-9_.:@-]*(/[a-zA-Z0-9][a-zA-Z0-9_.:@-]*)*'
+ALLOW_GET="$API/(_ping|version|info|events|containers/json|images/json|containers/$NAME/(logs|stats|top)|images/$IMG/json)"
+ALLOW_HEAD="$API/_ping"
+ALLOW_POST="$API/containers/$NAME/(start|stop|restart)"
+
+children=()
+startscan=""
+stop() {
+  kill "${children[@]}" $startscan 2>/dev/null
+  wait "${children[@]}" 2>/dev/null
+  rm -f "$DIR/docker.sock" "$DIR/scan.sock" "$PIDFILE"
+}
+trap 'stop; exit 0' TERM INT
+
+rm -f "$DIR/docker.sock" "$DIR/scan.sock"
+
+# The proxy: empty environment (no SP_* variable can add rules), no
+# capabilities, no way to regain any. As uid 0 it still owns the sockets.
+env -i setpriv --no-new-privs --inh-caps=-all --bounding-set=-all -- \
+  /usr/local/bin/socket-proxy \
+    -socketpath="$RAW" \
+    -proxysocketendpoint="$DIR/docker.sock" \
+    -proxysocketendpointfilemode=0600 \
+    -allowGET="$ALLOW_GET" \
+    -allowHEAD="$ALLOW_HEAD" \
+    -allowPOST="$ALLOW_POST" \
+    -loglevel="$LOGLEVEL" \
+    -watchdoginterval=60 -stoponwatchdog &
+children+=($!)
+
+# The scan service: one guardian-scan per connection. It reads one word of
+# the request and nothing else. -t: after the client has sent its word
+# (end of its input), wait for the scan's reply instead of socat's default
+# half second; a scan is bounded by HOST_SCAN_TIMEOUT. At most 8
+# connections at a time.
+socat -t 300 "UNIX-LISTEN:$DIR/scan.sock,fork,max-children=8,mode=0600,unlink-early" EXEC:/usr/local/bin/guardian-scan &
+children+=($!)
+
+echo $$ > "$PIDFILE"
+echo "guardian: Docker API filtered at $DIR/docker.sock, host scan at $DIR/scan.sock"
+echo "guardian: allowed GET  $ALLOW_GET"
+echo "guardian: allowed HEAD $ALLOW_HEAD"
+echo "guardian: allowed POST $ALLOW_POST"
+
+# A first scan at start (boot: the array is coming up and the disks spin
+# anyway), so the manager finds one ready.
+( for _ in $(seq 20); do [ -S "$DIR/scan.sock" ] && break; sleep 0.5; done
+  echo fresh | /usr/local/bin/guardian-scan >/dev/null ) &
+startscan=$!
+
+wait -n "${children[@]}"
+echo "guardian: a service stopped; exiting so that Docker restarts the guardian." >&2
+stop
+exit 1

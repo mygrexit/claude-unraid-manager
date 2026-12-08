@@ -1,0 +1,7 @@
+#!/bin/sh
+# docker — the Docker CLI, reached through docker-env so that every call in
+# this container goes where the mounts say (guardian or raw socket), with or
+# without DOCKER_HOST in the environment. The real CLI is docker-cli.
+# shellcheck source=docker-env
+. /usr/local/bin/docker-env
+exec /usr/local/libexec/docker-cli "$@"

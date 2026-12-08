@@ -19,11 +19,29 @@ versions and setups should behave the same, but have not been watched doing so.
 - The willingness to read what Claude proposes before you approve it. If you
   would not do the same work yourself on the command line, stop here.
 
-## 2. Install from Community Applications
+## 2. Install the two templates
 
-Web UI → **Apps** → search for *claude-unraid-manager* → **Install**. It is
-marked as beta. Unraid stores the template on the flash drive, as it does for
-every container; nothing else is written there.
+Both are in Community Applications: Apps tab → search for
+**claude-unraid-manager**. Install them in this order:
+
+1. **claude-unraid-manager-guardian** → **Apply**, and switch its
+   **autostart** on. It needs no changes: no network, no ports. It holds the
+   Docker socket, lets Claude do only the allowed Docker calls, and scans the
+   host on request; the rules are built into the image (see
+   [security.md](security.md#guardian)). It is privileged because the scan reads the host's own state.
+2. **claude-unraid-manager** (next step).
+
+Unraid starts containers at boot in the order of the Docker tab and puts a
+new one at the end. Drag the guardian **above** claude-unraid-manager so it
+starts first. If it ever starts later, claude-unraid-manager waits up to a
+minute and then catches up by itself as soon as the guardian is there.
+
+Unraid stores the templates on the flash drive, as it does for every
+container; nothing else is written there.
+
+Already running claude-unraid-manager from before the guardian? An update
+keeps your raw Docker socket. To switch, see
+[Switching to the guardian](../README.md#switching-to-the-guardian).
 
 ## 3. Fill in the template
 
@@ -37,8 +55,9 @@ Settings worth a look; leave everything else at its default:
 | **Anthropic API Key** | Leave empty if you will log in with a claude.ai subscription (recommended). Fill it only for API-key billing; Remote Control is then disabled. |
 | **Unraid Boot Config** | Leave read-only for now. |
 
-Do **not** enable Privileged. It is not needed; host commands run through a
-helper container.
+Do **not** enable Privileged, and do not add `/var/run/docker.sock` as a
+path: Docker access goes through the guardian. Mounting the raw socket as
+well turns the guardian off as a boundary.
 
 Click **Apply**. Unraid pulls the image (about 500 MB) and starts the
 container. Wait until the Docker tab shows it as started, then click the
@@ -233,8 +252,10 @@ Code says so in the terminal shortly after start.
 
 ## 10. If something looks wrong
 
-- Container log says `Host scan failed`: the helper image could not be pulled.
-  Check internet access, restart the container.
+- `CLAUDE.md` says *No host scan: the guardian did not answer*: check that
+  claude-unraid-manager-guardian is running and look at its log. With the raw
+  socket instead (*Host scan failed*), the helper image could not be pulled:
+  check internet access, restart the container.
 - `Claude exited ... Restarting in 5 s` keeps repeating: attach and read the
   message above it; after five quick exits the wrapper stops and leaves the
   output on screen.

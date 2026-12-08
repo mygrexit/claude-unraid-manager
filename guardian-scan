@@ -1,0 +1,76 @@
+#!/bin/bash
+# guardian-scan — the guardian's host scan service, one run per connection
+# to scan.sock (started by socat in `guardian`; stdin and stdout are the
+# connection).
+#
+# Every connection asks for a scan: the manager at its start and
+# host-status. A scan younger than HOST_SCAN_MIN_INTERVAL seconds is reused
+# (at boot the guardian and the manager start within a minute). The client
+# sends one word ("fresh"); it is read, at most 16 bytes, and ignored.
+# Nothing the client sends decides anything.
+#
+# The reply is the scan: a ::SCAN_AT::<epoch> line, then host-scan.sh's
+# ::KEY::value lines. On failure, one ::SCAN_ERROR::<reason> line. The scan
+# runs host-scan.sh on the host (nsenter into PID 1); the script is fixed in
+# the image. The cache lives inside the guardian only, in RAM (/dev/shm).
+# A scan that does not finish within HOST_SCAN_TIMEOUT seconds (a hung
+# `zpool status` on a faulted pool) is killed and counts as failed, so one
+# stuck command cannot block every later request.
+set -uo pipefail
+
+CACHE="${HOST_SCAN_CACHE:-/dev/shm/claude-guardian-scan}"
+SCRIPT="${HOST_SCAN_SCRIPT:-/usr/local/share/claude-unraid-manager/host-scan.sh}"
+MIN_INTERVAL="${HOST_SCAN_MIN_INTERVAL:-60}"
+case "$MIN_INTERVAL" in ''|*[!0-9]*) MIN_INTERVAL=60 ;; esac
+# Spinning up sleeping disks for SMART takes a while.
+TIMEOUT="${HOST_SCAN_TIMEOUT:-120}"
+case "$TIMEOUT" in ''|0|*[!0-9]*) TIMEOUT=120 ;; esac
+# How to reach the host; tests replace it with a plain shell.
+read -r -a ENTER <<< "${HOST_SCAN_ENTER:-nsenter -t 1 -m -u -i -n -p --}"
+
+IFS= read -r -n 16 -t 5 _ || true
+
+mkdir -p "$CACHE" || { echo "::SCAN_ERROR::no cache directory"; exit 1; }
+scan_at() { sed -n 's/^::SCAN_AT:://p' "$CACHE/scan.txt" 2>/dev/null | head -1; }
+# A scan that finishes while this request waits for the lock answers it,
+# however long the wait was (at boot the guardian's own scan may take a
+# minute): no second scan right after the first.
+before=$(scan_at)
+# One scan at a time; a second request waits and then gets that scan.
+exec 9> "$CACHE/lock"
+if ! flock -w $(( TIMEOUT + 10 )) 9; then
+  echo "::SCAN_ERROR::another host scan is still running; try again later"
+  exit 1
+fi
+
+last=$(scan_at)
+case "$last" in ''|*[!0-9]*) last=0 ;; esac
+now=$(date +%s)
+keep=false
+# A scan from the future (clock set back since) counts as stale.
+if [ "$last" -gt 0 ] && [ "$last" -le "$now" ]; then
+  if [ "$last" != "${before:-}" ] || [ $(( now - last )) -lt "$MIN_INTERVAL" ]; then
+    keep=true
+  fi
+fi
+
+if [ "$keep" = false ]; then
+  tmp="$CACHE/scan.$$"
+  # The scan does not inherit the lock (9>&-): a hung command it leaves
+  # behind must not hold it. Nor the connection (</dev/null): nothing the
+  # client sent reaches a host command.
+  if { echo "::SCAN_AT::$now"; timeout -k 5 "$TIMEOUT" "${ENTER[@]}" sh -c "$(cat "$SCRIPT")" 9>&- </dev/null; } > "$tmp" 2>/dev/null \
+     && grep -q '^::HOSTNAME::.' "$tmp"; then
+    mv -f "$tmp" "$CACHE/scan.txt"
+    echo "guardian-scan: scan written ($(grep -c '^::' "$CACHE/scan.txt") entries)" >&2
+  else
+    rm -f "$tmp"
+    echo "guardian-scan: scan failed or took over ${TIMEOUT} s (is the guardian privileged with --pid=host?)" >&2
+    echo "::SCAN_ERROR::the host scan failed; see the guardian's log"
+    exit 1
+  fi
+fi
+# The reply goes out without the lock (the scan file is replaced atomically):
+# a client that does not read must not hold up the next request.
+exec 9>&-
+cat "$CACHE/scan.txt"

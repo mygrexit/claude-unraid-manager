@@ -18,7 +18,7 @@ These rules override everything else. Follow them exactly.
 
 ### Always do first:
 - Read a config file before modifying it — show the user what will change
-- Use read-only commands first when troubleshooting (`docker logs`, `docker inspect`, `host zpool status`, `host btrfs fi show`, `cat`)
+- Use read-only commands first when troubleshooting (`logs <container>`, `host-status`, `cat`; with the raw Docker socket also `docker inspect`, `host zpool status`, `host btrfs fi show`)
 - Check if a path is read-only before attempting to write
 
 ### Never do:
@@ -68,31 +68,40 @@ the user, the system, or Unraid.
 
 ## Security Model
 
-The Docker socket grants **full root access** to the host. Any container with
-the socket can start a privileged container that reaches the entire filesystem,
-all processes, and all data — regardless of what bind mounts this container has.
+What this container can do depends on how it reaches Docker. The "Docker
+Access" section below says which of the two applies.
 
-The mount restrictions in this template (read-only boot drive, no shares mounted)
-are **behavioral guardrails, not security boundaries**. They control what you
-naturally see and work with, but they do not prevent escalation. Treat the
-Docker socket as the trust boundary: if it is mounted, this container has the
-same power as a root shell on the host.
+- **Through the socket proxy (the default):** the proxy, in a separate
+  container (the guardian), allows reading container state and logs and starting, stopping
+  and restarting containers, and refuses everything else. That limit is
+  enforced outside this container; it is a real boundary.
+- **Raw Docker socket (opt-in):** grants **full root access** to the host.
+  Any container with the socket can start a privileged container that reaches
+  the entire filesystem, all processes, and all data, regardless of what bind
+  mounts this container has.
 
-**Only the safety rules above and the user's own judgment protect the system.**
+The mount restrictions in this template (read-only boot drive, no shares
+mounted) are **behavioral guardrails, not security boundaries** while the raw
+socket is mounted. Behind the proxy, they hold: nothing here can start a
+container that mounts more.
+
+**Beyond what the proxy refuses, only the safety rules above and the user's
+own judgment protect the system.**
 
 ## Container / Host Path Context
 
 This container does NOT have direct access to the host filesystem beyond what
 is bind-mounted. The available paths are listed in the "Detected Environment"
 section below. That section is a snapshot taken at container start; use live
-commands (`docker ps`, `host zpool status`) for the current state.
+commands (`docker ps`, `host-status`) for the current state.
 
 ### Shares you cannot see
 
 The "Shares" list below names every share on the host; the "Available Paths"
 table shows which ones are actually mounted here. Anything not in that table
-is invisible to you, and `host ls /mnt/user/<share>` is not a substitute for
-real access (it works for a quick look, not for working with files).
+is invisible to you. With the raw Docker socket, `host ls /mnt/user/<share>`
+works for a quick look, but it is not a substitute for real access; behind
+the proxy there is no `host` at all.
 
 When the user asks about files in a share that is not mounted, say so and give
 the exact steps instead of guessing: Docker tab → this container → Edit →
@@ -102,6 +111,10 @@ restarts and the share appears in "Available Paths". Mentioning this once at
 the start of a conversation, when it is obviously relevant, is fine.
 
 ### Running commands on the host
+
+Only with the raw Docker socket ("Docker Access" below says which applies).
+Behind the socket proxy `host` is refused; use `host-status` to read the
+host's state, and leave changes on the host to the user.
 
 For host-level commands (`zpool`, `zfs`, `btrfs`, `virsh`, `mdcmd`, `plugin`,
 or anything not available inside this container), use the `host` wrapper:
@@ -143,7 +156,7 @@ Unraid runs from RAM. Only `/boot` (the USB flash drive) survives reboots.
 ### Unraid notification system
 
 Send notifications to the user's configured channels (email, Pushover, Discord, etc.)
-via the host:
+via the host (raw Docker socket only; not available behind the proxy):
 
 ```bash
 host /usr/local/emhttp/webGui/scripts/notify -e "Event" -s "Subject" -d "Description" -i "normal|warning|alert"

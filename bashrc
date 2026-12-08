@@ -8,6 +8,10 @@
 # Living in the image rather than in the persisted home, it applies to every
 # install and survives a user's own ~/.bashrc.
 
+# Where Docker is (guardian or raw socket), as everywhere in the container.
+# shellcheck source=docker-env
+. /usr/local/bin/docker-env
+
 if [ -z "${TMUX:-}" ] && [ -t 0 ] && tmux has-session -t "=${TMUX_SESSION:-main}" 2>/dev/null; then
   tmux attach -t "=${TMUX_SESSION:-main}"
   echo

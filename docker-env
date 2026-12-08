@@ -1,0 +1,20 @@
+# shellcheck shell=sh
+# docker-env — sourced, not run: where the Docker CLI in this container
+# connects. Every way in uses it (the docker wrapper, the helpers, the
+# entrypoint, interactive shells), so a plain `docker exec <ctr> docker ps`
+# from a User Script behaves like Claude's session.
+#
+#   raw socket mounted   it wins; a DOCKER_HOST still pointing at the guardian
+#                        (an older template) is switched to the raw socket
+#   guardian mounted     no DOCKER_HOST: the guardian's filtered socket
+#   otherwise            unchanged
+#
+# DOCKER_SOCK and GUARDIAN_DIR override the paths (tests).
+_raw="${DOCKER_SOCK:-/var/run/docker.sock}"
+_guardian="${GUARDIAN_DIR:-/run/guardian}"
+if [ -S "$_raw" ]; then
+  [ -z "${DOCKER_HOST:-}" ] || export DOCKER_HOST="unix://$_raw"
+elif [ -z "${DOCKER_HOST:-}" ] && [ -d "$_guardian" ]; then
+  export DOCKER_HOST="unix://$_guardian/docker.sock"
+fi
+unset _raw _guardian
