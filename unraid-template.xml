@@ -17,7 +17,7 @@
 Claude Code set up as an Unraid administrator, not as a coding tool: an AI assistant that manages containers, storage, VMs, plugins and configuration from the terminal or from your phone via Remote Control. It is meant to ask before it acts; that only holds as long as you keep the permission prompts on and read them.
 
 **What it does**
-- Scans your storage (ZFS, btrfs, array), containers, VMs, plugins, User Scripts and network on every start and writes a CLAUDE.md so Claude knows your server.
+- Scans your storage (ZFS, btrfs, array, SMART health), containers, VMs, plugins, User Scripts and network on every start and writes a CLAUDE.md so Claude knows your server.
 - Reaches Docker only through its guardian (claude-unraid-manager-guardian, same image): it can list, read logs of, start, stop and restart containers, and the guardian refuses everything else (inspect, which would show passwords from container settings, exec, create, remove, pull, volumes, networks). Host details come from the guardian's fixed, read-only scan. No raw Docker socket, no privileged mode here.
 - Safe defaults: boot drive read-only, no shares mounted. Opt in to more access as needed.
 - Risky commands (downloads piped to a shell, network tools, deletes, writes to the flash drive) always ask for your approval with a reason, whatever the mode; disk formatting and wipes are blocked outright.

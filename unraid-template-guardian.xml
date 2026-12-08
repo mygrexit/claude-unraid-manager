@@ -16,7 +16,7 @@
 
 It gives claude-unraid-manager two things, as unix sockets in /var/run/claude-guardian (RAM), which claude-unraid-manager mounts read-only:
 - The Docker API, filtered (wollomatic/socket-proxy, built into the image): list containers and images, read logs and stats, start, stop and restart. Everything else is refused: container inspect (it shows passwords from container settings), exec, create, remove, pull, volumes, networks, copying files out of containers.
-- A read-only overview of the host (system, ZFS with zpool status, btrfs, array and parity check, pools, shares, VMs, plugins, network): one fixed scan at start, and on request when Claude runs host-status (at most once a minute).
+- A read-only overview of the host (system, ZFS with zpool status, btrfs, array and parity check, SMART health per disk, pools, shares, VMs, plugins, network): one fixed scan at start, and on request when Claude runs host-status (at most once a minute). The scan wakes spun-down disks.
 
 The rules are part of the image, not of this template; an update can change them, a template edit cannot widen them. It is privileged with the host's PID namespace only for the host scan; the Docker filter itself runs without any capabilities. No network, no timer, no disk writes.
 
