@@ -3,8 +3,9 @@
 #
 #   full   the raw socket is mounted (/var/run/docker.sock): root-equivalent
 #          on the host, `host` works
-#   proxy  DOCKER_HOST points at the unix socket of the filtering socket proxy
-#          (unraid-template-socket-proxy.xml) and no raw socket is mounted
+#   proxy  DOCKER_HOST points at the unix socket of a filtering socket proxy
+#          (normally the guardian's, unraid-template-guardian.xml) and no raw
+#          socket is mounted
 #   none   neither is available (yet)
 #
 # A raw socket wins over the proxy even when DOCKER_HOST is set: with the raw

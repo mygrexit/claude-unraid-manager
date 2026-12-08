@@ -58,22 +58,20 @@ cmds() {
   echo ""
 }
 
-# Behind the proxy the host scan comes from the claude-host-scan container
-# (host-scan-run), which writes it to a directory mounted here read-only. At
-# boot both containers start together, so give it a moment; if no scan is
-# there at all, ask for one (the proxy allows starting a container).
-HOST_SCAN_DIR="${HOST_SCAN_DIR:-/run/host-scan}"
-read_scan_file() {
-  local f="$HOST_SCAN_DIR/scan.txt" wait="${HOST_SCAN_START_WAIT:-30}" _
-  [ -d "$HOST_SCAN_DIR" ] || return 0
-  if [ ! -s "$f" ]; then
-    docker start "${HOST_SCAN_CONTAINER:-claude-host-scan}" >/dev/null 2>&1 || true
-    for _ in $(seq "$wait"); do
-      [ -s "$f" ] && break
-      sleep 1
-    done
-  fi
-  cat "$f" 2>/dev/null || true
+# Behind the guardian the host scan comes from its scan service (scan.sock
+# in a directory mounted here read-only). "cached" takes the scan the
+# guardian made at its own start, so restarting this container does not
+# wake disks. At boot both containers start together, so give the socket a
+# moment.
+GUARDIAN_DIR="${GUARDIAN_DIR:-/run/guardian}"
+read_guardian_scan() {
+  local sock="$GUARDIAN_DIR/scan.sock" wait="${HOST_SCAN_START_WAIT:-30}" _
+  for _ in $(seq "$wait"); do
+    [ -S "$sock" ] && break
+    sleep 1
+  done
+  [ -S "$sock" ] || return 0
+  echo cached | timeout 90 socat -t 85 - "UNIX-CONNECT:$sock" 2>/dev/null || true
 }
 
 list_containers() {
@@ -106,7 +104,7 @@ list_containers() {
   if [ "$DOCKER_MODE" = proxy ] || [ "$DOCKER_MODE" = full ]; then
     if [ "$DOCKER_MODE" = proxy ]; then
       cat "$SNIP/docker-proxy.md"
-      SCAN=$(read_scan_file)
+      SCAN=$(read_guardian_scan)
       grep -q '^::HOSTNAME::.' <<< "$SCAN" || SCAN=""
     else
       cat "$SNIP/docker-socket.md"
@@ -115,7 +113,7 @@ list_containers() {
 
     if [ -z "$SCAN" ] && [ "$DOCKER_MODE" = proxy ]; then
       echo ""
-      echo "_No host scan: the claude-host-scan container has not written one (not installed or not started, or its directory is not mounted at \`$HOST_SCAN_DIR\`). System, storage, VM and plugin details are missing. Tell the user to check that container in the Docker tab; \`host-status\` tries again._"
+      echo "_No host scan: the guardian did not answer (claude-unraid-manager-guardian not running, or its directory not mounted at \`$GUARDIAN_DIR\`), or its scan failed. System, storage, VM and plugin details are missing. Tell the user to check the guardian in the Docker tab (its log says why); \`host-status\` tries again._"
       echo ""
     elif [ -z "$SCAN" ]; then
       echo ""
@@ -136,7 +134,7 @@ list_containers() {
       echo ""
       if [ "$DOCKER_MODE" = proxy ]; then
         SCAN_AT=$(get SCAN_AT)
-        echo "_Host details below were scanned at $(date -d "@${SCAN_AT:-0}" '+%Y-%m-%d %H:%M' 2>/dev/null || echo '?') by the claude-host-scan container. For the current state (with \`zpool status\`, parity check and per-disk status) run \`host-status\`._"
+        echo "_Host details below were scanned at $(date -d "@${SCAN_AT:-0}" '+%Y-%m-%d %H:%M' 2>/dev/null || echo '?') by the guardian. For the current state (with \`zpool status\`, parity check and per-disk status) run \`host-status\`._"
         echo ""
       fi
 
@@ -303,7 +301,7 @@ list_containers() {
 
   else
     echo "**No Docker access.** Cannot see containers or scan the host."
-    echo "Expected: the claude-docker-proxy container running, and its socket directory mounted at \`/run/docker-proxy\` (see the template). Tell the user to check that container in the Docker tab."
+    echo "Expected: the claude-unraid-manager-guardian container running, and its directory mounted at \`$GUARDIAN_DIR\` (see the template). Tell the user to check the guardian in the Docker tab."
     echo ""
   fi
 
@@ -334,11 +332,11 @@ list_containers() {
   # One "escaped-path mode" line per user mount. An over-mounted path keeps its
   # last entry; submounts of a listed path (Docker binds recursively) are folded in.
   user_mounts() {
-    awk -v ro="$RO_RE" -v scandir="$HOST_SCAN_DIR" '{
+    awk -v ro="$RO_RE" -v guardian="$GUARDIAN_DIR" '{
       mp = $5
       if (mp == "/" || mp ~ "^/(proc|sys|dev)(/|$)" || mp ~ "^/etc/(hosts|hostname|resolv\\.conf)$" ||
           mp == "/root" || mp ~ "^/root/" || mp == "/workspace" || mp ~ "docker\\.sock$" ||
-          mp == "/run/docker-proxy" || mp == scandir) next
+          mp == guardian) next
       print mp, (($6 ~ ro || $NF ~ ro) ? "read-only" : "read-write")
     }' "$MOUNTINFO" 2>/dev/null | tac | awk '!seen[$1]++' | LC_ALL=C sort \
       | awk '{ if (keep != "" && index($1, keep "/") == 1) next; keep = $1; print }'

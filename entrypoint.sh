@@ -47,13 +47,13 @@ if [ -d /root/.ssh ]; then
 fi
 
 # ── Docker access ────────────────────────────────────────────────────────────
-# The template mounts the socket proxy's directory, not the raw socket. The
-# proxy container may start after this one, so wait for its socket a while.
+# The template mounts the guardian's directory, not the raw socket. The
+# guardian may start after this one, so wait for its socket a while.
 DOCKER_MODE=$(docker-mode)
 case "${DOCKER_HOST:-}" in
   unix://*)
     if [ "$DOCKER_MODE" = none ]; then
-      echo "Waiting up to 60 s for the Docker proxy socket ${DOCKER_HOST#unix://} ..."
+      echo "Waiting up to 60 s for the guardian's Docker socket ${DOCKER_HOST#unix://} ..."
       for _ in $(seq 60); do
         sleep 1
         DOCKER_MODE=$(docker-mode)
@@ -62,7 +62,7 @@ case "${DOCKER_HOST:-}" in
     fi ;;
 esac
 case "$DOCKER_MODE" in
-  proxy) echo "Docker: through the socket proxy (${DOCKER_HOST#unix://}). host commands are unavailable." ;;
+  proxy) echo "Docker: through the guardian's filter (${DOCKER_HOST#unix://}). host commands are unavailable." ;;
   full)
     echo "Docker: raw socket mounted. This container is root-equivalent on the host."
     if [ -n "${DOCKER_HOST:-}" ]; then
@@ -72,7 +72,7 @@ case "$DOCKER_MODE" in
       export DOCKER_HOST="unix://${DOCKER_SOCK:-/var/run/docker.sock}"
     fi
     ;;
-  *) echo "Warning: no Docker access. Is the claude-docker-proxy container running?" ;;
+  *) echo "Warning: no Docker access. Is the claude-unraid-manager-guardian container running?" ;;
 esac
 
 # ── Make sure the host helper image is available ─────────────────────────────

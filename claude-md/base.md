@@ -71,8 +71,8 @@ the user, the system, or Unraid.
 What this container can do depends on how it reaches Docker. The "Docker
 Access" section below says which of the two applies.
 
-- **Through the socket proxy (the default):** the proxy, a separate
-  container, allows reading container state and logs and starting, stopping
+- **Through the socket proxy (the default):** the proxy, in a separate
+  container (the guardian), allows reading container state and logs and starting, stopping
   and restarting containers, and refuses everything else. That limit is
   enforced outside this container; it is a real boundary.
 - **Raw Docker socket (opt-in):** grants **full root access** to the host.

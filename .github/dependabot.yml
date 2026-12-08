@@ -5,3 +5,15 @@ updates:
     directory: /
     schedule:
       interval: weekly
+
+  # Keeps the base images current, above all the guardian's Docker filter
+  # (wollomatic/socket-proxy, pinned by digest in the Dockerfile). Every
+  # update runs the guardian acceptance test before it can be merged.
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    ignore:
+      # Node only fetches the Claude Code binary at build time.
+      - dependency-name: node
+        update-types: ['version-update:semver-major']

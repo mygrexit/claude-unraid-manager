@@ -19,32 +19,28 @@ versions and setups should behave the same, but have not been watched doing so.
 - The willingness to read what Claude proposes before you approve it. If you
   would not do the same work yourself on the command line, stop here.
 
-## 2. Install the three templates
+## 2. Install the two templates
 
 This variant lives on the test branch `feat/socket-proxy` and is not in
 Community Applications (the Apps tab installs the regular version, which
-mounts the raw Docker socket). Install its three templates by hand, in
+mounts the raw Docker socket). Install its two templates by hand, in
 this order. In the Unraid terminal:
 
 ```bash
 T=/boot/config/plugins/dockerMan/templates-user
 R=https://raw.githubusercontent.com/mygrexit/claude-unraid-manager/feat/socket-proxy
-curl -fsSL "$R/unraid-template-socket-proxy.xml" -o "$T/my-claude-docker-proxy.xml"
-curl -fsSL "$R/unraid-template-host-scan.xml" -o "$T/my-claude-host-scan.xml"
+curl -fsSL "$R/unraid-template-guardian.xml" -o "$T/my-claude-unraid-manager-guardian.xml"
 curl -fsSL "$R/unraid-template.xml" -o "$T/my-claude-unraid-manager.xml"
 ```
 
 Read the files before applying them. Then Docker tab → **Add Container**:
 
-1. *claude-docker-proxy* → **Apply**. It needs no changes: no network, no
-   ports, and its allowlist variables are the security boundary (see the
-   README, *Socket proxy*).
-2. *claude-host-scan* → **Apply**, and switch its **autostart** on. It scans
-   the host once, writes the result to RAM and stops; the Docker tab then
-   shows it as stopped, which is expected. It is privileged because it reads
-   the host's own state; Claude can ask it for a new scan but cannot change
-   what it does (see the README, *Host scan*).
-3. *claude-unraid-manager* (next step).
+1. *claude-unraid-manager-guardian* → **Apply**, and switch its
+   **autostart** on. It needs no changes: no network, no ports. It holds the
+   Docker socket, lets Claude do only the allowed Docker calls, and scans the
+   host on request; the rules are built into the image (see the README,
+   *Guardian*). It is privileged because the scan reads the host's own state.
+2. *claude-unraid-manager* (next step).
 
 Unraid stores the templates on the flash drive, as it does for every
 container; nothing else is written there.
@@ -62,8 +58,8 @@ Settings worth a look; leave everything else at its default:
 | **Unraid Boot Config** | Leave read-only for now. |
 
 Do **not** enable Privileged, and do not add `/var/run/docker.sock` as a
-path: Docker access goes through the proxy. Mounting the raw socket as well
-turns the proxy off as a boundary.
+path: Docker access goes through the guardian. Mounting the raw socket as
+well turns the guardian off as a boundary.
 
 Click **Apply**. Unraid pulls the image (about 500 MB) and starts the
 container. Wait until the Docker tab shows it as started, then click the

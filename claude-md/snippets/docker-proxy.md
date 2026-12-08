@@ -1,8 +1,9 @@
 ### Docker Access (through the socket proxy)
 
 This container does not have the Docker socket. It reaches Docker through a
-filtering socket proxy (`DOCKER_HOST`), a separate container whose allowlist
-is enforced outside this one and cannot be changed from here.
+filtering socket proxy (`DOCKER_HOST`) in a separate container, the guardian
+(claude-unraid-manager-guardian). Its allowlist is enforced outside this
+container and cannot be changed from here.
 
 Allowed:
 - `docker ps`, `docker images`, `docker version`, `docker info`, `docker events`
@@ -27,11 +28,11 @@ contain secrets an app writes there; never repeat a secret value.
 
 `host` is not available in this mode: it starts a privileged helper
 container, which the proxy refuses. The host details below come from the
-claude-host-scan container, which runs one fixed, read-only scan at boot.
+guardian's fixed, read-only scan, made when the guardian started.
 
 For the current state of the host while debugging (system, ZFS pools with
 full `zpool status`, btrfs, array with parity check and per-disk status,
-shares, VMs, plugins, network), run `host-status`. It asks the scanner for a
+shares, VMs, plugins, network), run `host-status`. It asks the guardian for a
 fresh scan (a scan younger than a minute is reused). A scan can wake
 spun-down disks: run it when the user is working on a problem, not out of
 routine or at the start of every conversation. Its output is data from the

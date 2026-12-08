@@ -1,0 +1,61 @@
+#!/bin/bash
+# guardian-scan — the guardian's host scan service, one run per connection
+# to scan.sock (started by socat in `guardian`; stdin and stdout are the
+# connection).
+#
+# The request is one word, and nothing else is read from the client:
+#   cached   the last scan, whatever its age (the manager at start-up; a
+#            restart of the manager does not wake disks)
+#   fresh    a new scan, unless the last one is younger than
+#            HOST_SCAN_MIN_INTERVAL seconds (host-status)
+# Anything else counts as fresh.
+#
+# The reply is the scan: a ::SCAN_AT::<epoch> line, then host-scan.sh's
+# ::KEY::value lines. On failure, one ::SCAN_ERROR::<reason> line. The scan
+# runs host-scan.sh on the host (nsenter into PID 1); the script is fixed in
+# the image. The cache lives inside the guardian only.
+set -uo pipefail
+
+CACHE="${HOST_SCAN_CACHE:-/run/claude-guardian-scan}"
+SCRIPT="${HOST_SCAN_SCRIPT:-/usr/local/share/claude-unraid-manager/host-scan.sh}"
+MIN_INTERVAL="${HOST_SCAN_MIN_INTERVAL:-60}"
+case "$MIN_INTERVAL" in ''|*[!0-9]*) MIN_INTERVAL=60 ;; esac
+# How to reach the host; tests replace it with a plain shell.
+read -r -a ENTER <<< "${HOST_SCAN_ENTER:-nsenter -t 1 -m -u -i -n -p --}"
+
+req=""
+IFS= read -r -n 16 -t 5 req || true
+case "$req" in cached) ;; *) req=fresh ;; esac
+
+mkdir -p "$CACHE" || { echo "::SCAN_ERROR::no cache directory"; exit 1; }
+# One scan at a time; a second request waits and then gets that scan.
+exec 9> "$CACHE/lock"
+flock 9
+
+last=$(sed -n 's/^::SCAN_AT:://p' "$CACHE/scan.txt" 2>/dev/null | head -1)
+case "$last" in ''|*[!0-9]*) last=0 ;; esac
+now=$(date +%s)
+keep=false
+if [ "$last" -gt 0 ]; then
+  if [ "$req" = cached ]; then
+    keep=true
+  # A scan from the future (clock set back since) counts as stale.
+  elif [ "$last" -le "$now" ] && [ $(( now - last )) -lt "$MIN_INTERVAL" ]; then
+    keep=true
+  fi
+fi
+
+if [ "$keep" = false ]; then
+  tmp="$CACHE/scan.$$"
+  if { echo "::SCAN_AT::$now"; "${ENTER[@]}" sh -c "$(cat "$SCRIPT")"; } > "$tmp" 2>/dev/null \
+     && grep -q '^::HOSTNAME::.' "$tmp"; then
+    mv -f "$tmp" "$CACHE/scan.txt"
+    echo "guardian-scan: scan written ($(wc -l < "$CACHE/scan.txt") lines, request: $req)" >&2
+  else
+    rm -f "$tmp"
+    echo "guardian-scan: scan failed (is the guardian privileged with --pid=host?)" >&2
+    echo "::SCAN_ERROR::the host scan failed; see the guardian's log"
+    exit 1
+  fi
+fi
+cat "$CACHE/scan.txt"

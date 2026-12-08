@@ -1,0 +1,37 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>claude-unraid-manager-guardian</Name>
+  <Repository>ghcr.io/mygrexit/claude-unraid-manager:test-feat-socket-proxy</Repository>
+  <Beta>true</Beta>
+  <Registry>https://github.com/mygrexit/claude-unraid-manager/pkgs/container/claude-unraid-manager</Registry>
+  <Network>none</Network>
+  <MyIP/>
+  <Shell>bash</Shell>
+  <Privileged>true</Privileged>
+  <Support>https://github.com/mygrexit/claude-unraid-manager/issues</Support>
+  <Project>https://github.com/mygrexit/claude-unraid-manager</Project>
+  <ReadMe>https://github.com/mygrexit/claude-unraid-manager/tree/feat/socket-proxy#guardian</ReadMe>
+  <License>MIT</License>
+  <Overview>Guardian for claude-unraid-manager: holds the Docker socket so that Claude does not have to. Same image as claude-unraid-manager, updated with it.
+
+It gives claude-unraid-manager two things, as unix sockets in /var/run/claude-guardian (RAM), which claude-unraid-manager mounts read-only:
+- The Docker API, filtered (wollomatic/socket-proxy, built into the image): list containers and images, read logs and stats, start, stop and restart. Everything else is refused: container inspect (it shows passwords from container settings), exec, create, remove, pull, volumes, networks, copying files out of containers.
+- A read-only overview of the host (system, ZFS with zpool status, btrfs, array and parity check, pools, shares, VMs, plugins, network): one fixed scan at start, and on request when Claude runs host-status (at most once a minute).
+
+The rules are part of the image, not of this template; an update can change them, a template edit cannot widen them. It is privileged with the host's PID namespace only for the host scan; the Docker filter itself runs without any capabilities. No network, no timer, no disk writes.
+
+Install this first, with autostart on, then claude-unraid-manager. Without it, Claude has no Docker access unless you mount the raw socket into claude-unraid-manager (full access, see the README).</Overview>
+  <Category>Tools:System</Category>
+  <WebUI/>
+  <TemplateURL/>
+  <Icon>https://raw.githubusercontent.com/mygrexit/unraid-templates/main/images/claude-unraid-manager.png</Icon>
+  <ExtraParams>--pid=host --memory 128m --restart unless-stopped</ExtraParams>
+  <PostArgs>/usr/local/bin/guardian</PostArgs>
+  <DonateText/>
+  <DonateLink/>
+  <Requires>Install before claude-unraid-manager and enable autostart.</Requires>
+  <Config Name="Docker Socket" Target="/var/run/docker.sock" Default="/var/run/docker.sock" Mode="ro" Description="The real Docker socket. Only the guardian mounts it." Type="Path" Display="always" Required="true" Mask="false">/var/run/docker.sock</Config>
+  <Config Name="Guardian Directory" Target="/guardian" Default="/var/run/claude-guardian" Mode="rw" Description="Where the two sockets are created (RAM, recreated on every start). claude-unraid-manager mounts the same host directory read-only." Type="Path" Display="always" Required="true" Mask="false">/var/run/claude-guardian</Config>
+  <Config Name="Scan interval" Target="HOST_SCAN_MIN_INTERVAL" Default="60" Mode="" Description="Seconds: when Claude asks for a host scan, a scan younger than this is reused instead of scanning again." Type="Variable" Display="advanced" Required="false" Mask="false">60</Config>
+  <Config Name="Log level" Target="GUARDIAN_LOGLEVEL" Default="INFO" Mode="" Description="INFO logs every refused Docker request. DEBUG also logs allowed ones." Type="Variable" Display="advanced" Required="false" Mask="false">INFO</Config>
+</Container>
