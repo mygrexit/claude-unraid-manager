@@ -47,8 +47,14 @@ if [ -d /root/.ssh ]; then
 fi
 
 # ── Docker access ────────────────────────────────────────────────────────────
-# The template mounts the guardian's directory, not the raw socket. The
-# guardian may start after this one, so wait for its socket a while.
+# The template mounts the guardian's directory, not the raw socket. Mounting
+# it is enough: DOCKER_HOST follows from it (an existing install switches by
+# swapping the socket path for the guardian path). The guardian may start
+# after this one, so wait for its socket a while.
+GUARDIAN_DIR="${GUARDIAN_DIR:-/run/guardian}"
+if [ -z "${DOCKER_HOST:-}" ] && [ ! -S "${DOCKER_SOCK:-/var/run/docker.sock}" ] && [ -d "$GUARDIAN_DIR" ]; then
+  export DOCKER_HOST="unix://$GUARDIAN_DIR/docker.sock"
+fi
 DOCKER_MODE=$(docker-mode)
 case "${DOCKER_HOST:-}" in
   unix://*)
@@ -65,6 +71,10 @@ case "$DOCKER_MODE" in
   proxy) echo "Docker: through the guardian's filter (${DOCKER_HOST#unix://}). host commands are unavailable." ;;
   full)
     echo "Docker: raw socket mounted. This container is root-equivalent on the host."
+    if [ ! -d "$GUARDIAN_DIR" ]; then
+      echo "Tip: a safer mode keeps the socket in a separate guardian container (Claude gets list, logs, start/stop and a host overview, not root):"
+      echo "     https://github.com/mygrexit/claude-unraid-manager#switching-to-the-guardian"
+    fi
     if [ -n "${DOCKER_HOST:-}" ]; then
       echo "Warning: DOCKER_HOST is set, but with the raw socket mounted the proxy is no boundary; using the raw socket."
       # Everything started from here (the tmux session, Claude, host, logs)

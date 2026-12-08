@@ -214,6 +214,21 @@ Dependabot proposes updates of the filter; each one runs this test.
 raw Docker socket into claude-unraid-manager (see [Access Control](#access-control)).
 That is full access, with `host`; the guardian is then no boundary.
 
+### Switching to the guardian
+
+Installs from before the guardian keep the raw Docker socket after an
+update and work as before (full access). To switch:
+
+1. Apps tab: install **claude-unraid-manager-guardian**, autostart on. In the
+   Docker tab, drag it above claude-unraid-manager (start order at boot).
+2. Edit claude-unraid-manager: remove the path `/var/run/docker.sock`, and
+   add a path: container path `/run/guardian`, host path
+   `/var/run/claude-guardian`, access mode read-only. Apply.
+
+The log then says "Docker: through the guardian's filter". Nothing else
+changes: login, settings, history and your Custom section stay. To go back,
+swap the two paths again.
+
 ## Access Control
 
 | Mount | Default | What it enables |

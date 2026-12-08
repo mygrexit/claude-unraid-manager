@@ -288,12 +288,18 @@ if proxy version >/dev/null 2>&1; then pass "Docker API back after the restart";
 echo "guardian starts after the manager"
 MGR=cum-acc-manager
 raw stop "$GUARDIAN" >/dev/null
-raw run -d --name "$MGR" -v "$SOCKDIR:/run/guardian:ro" \
-  -e DOCKER_HOST=unix:///run/guardian/docker.sock -e REMOTE_CONTROL_NAME=off "$IMAGE" >/dev/null
+# Without DOCKER_HOST, as the template and a switched install have it: the
+# guardian mount alone is enough.
+raw run -d --name "$MGR" -v "$SOCKDIR:/run/guardian:ro" -e REMOTE_CONTROL_NAME=off "$IMAGE" >/dev/null
 for _ in $(seq 90); do raw logs "$MGR" 2>&1 | grep -q 'Claude Unraid Manager is running' && break; sleep 1; done
 if raw logs "$MGR" 2>&1 | grep -q 'no Docker access'; then pass "manager without guardian: says so"; else fail "manager log: $(raw logs "$MGR" 2>&1 | tail -5)"; fi
 raw start "$GUARDIAN" >/dev/null
 for _ in $(seq 30); do raw logs "$MGR" 2>&1 | grep -q 'guardian is reachable now' && break; sleep 1; done
+if out=$(raw exec "$MGR" bash -ic 'docker ps -q >/dev/null && docker-mode' 2>&1) && [ "$(printf '%s' "$out" | tail -1)" = proxy ]; then
+  pass "exec shells find the guardian without DOCKER_HOST"
+else
+  fail "exec shell: $(printf '%s' "$out" | tail -2)"
+fi
 if raw exec "$MGR" grep -q 'through the socket proxy' /workspace/CLAUDE.md 2>/dev/null; then
   pass "CLAUDE.md rewritten once the guardian is up"
 else
