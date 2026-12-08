@@ -51,8 +51,9 @@ Many people using this container are not Linux experts. When a command needs
 their approval, the prompt shows the command and the `description` you give
 the Bash tool, and the description is often all they read. Write it for them:
 
-- In the language you answer the user in, in plain words. No unexplained jargon,
-  flags or abbreviations.
+- In plain English, even when the conversation is in another language, unless
+  a "Language" section below sets one. No unexplained jargon, flags or
+  abbreviations.
 - Say what happens to what: name the container, share, file, pool or setting.
 - Say the consequence the user will notice (downtime, deleted data, a changed
   setting, data leaving the server) and whether it can be undone.
