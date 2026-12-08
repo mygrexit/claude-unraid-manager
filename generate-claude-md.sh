@@ -276,18 +276,25 @@ list_containers() {
         SCHEDULE="${USERSCRIPTS_SCHEDULE:-/host/boot/config/plugins/user.scripts/schedule.json}"
         schedule_for() {
           [ -r "$SCHEDULE" ] || return 0
-          # A disabled script keeps its old cron line in schedule.json; show only "disabled".
+          # Only "custom" uses the cron line: disabled, daily, hourly and the
+          # others keep a stale one in schedule.json from earlier edits.
           jq -r --arg f "$1" '
             to_entries[] | select(.key | contains("/scripts/" + $f + "/"))
             | .value
-            | if .frequency == "disabled" then "disabled"
-              else (.frequency // "") + (if (.custom // "") != "" then " " + .custom else "" end) end
+            | if .frequency == "custom" and (.custom // "") != "" then "custom " + .custom
+              else (.frequency // "") end
           ' "$SCHEDULE" 2>/dev/null | head -1
         }
         while IFS= read -r entry; do
           folder=${entry%%:*}; rest=${entry#*:}
           display=${rest%%:*}; desc=${rest#*:}
-          desc=$(printf '%s' "$desc" | sed 's/^ *//; s/ *$//')
+          # The plugin shows descriptions as HTML: <br> becomes a space, other
+          # tags go (also one cut off by the scan's 120-byte limit), as in the
+          # browser; "<" before a space or digit stays. The common entities are
+          # decoded, &amp; last.
+          desc=$(printf '%s' "$desc" | sed 's/<[bB][rR][^>]*>/ /g; s#<[a-zA-Z/!][^>]*>##g; s#<[a-zA-Z/!][^>]*$##;
+            s/&nbsp;/ /g; s/&lt;/</g; s/&gt;/>/g; s/&quot;/"/g; s/&#0*39;/'"'"'/g; s/&amp;/\&/g;
+            s/  */ /g; s/^ *//; s/ *$//')
           sched=$(schedule_for "$folder")
           line="- ${display}"
           [ -n "$desc" ] && line="${line} — ${desc}"

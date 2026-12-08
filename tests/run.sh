@@ -88,7 +88,7 @@ write_scan() {
 ::POOLS::cache,nvme,
 ::VMS::win11:shut off|Home Assistant:running|
 ::PLUGINS::dynamix.system.temp,unassigned.devices,
-::USERSCRIPTS::zfs-snapshot:ZFS Snapshot:Daily snapshots of tank/media|cleanup-tmp:cleanup-tmp:|lock dataset:Lock Dataset:|
+::USERSCRIPTS::zfs-snapshot:ZFS Snapshot:Daily snapshots of tank/media|cleanup-tmp:cleanup-tmp:|lock dataset:Lock Dataset:|plex-codec:plex codec:Fix codecs<br>(see https://example.org/a)<b>!</b> Tom &amp; Jerry|cut-desc:cut desc:Long text <a href="https://exa|empty-custom:empty custom:|lt-text:lt text:Warn if size < 5GB &lt;x&gt; &quot;q&quot; it&#039;s it&#39;s<BR/>end|
 ::NETWORK::eth0 UP 192.168.1.10/24,bond0 UP ,br0 UP 192.168.1.10/24,tunl0@NONE DOWN ,docker0 DOWN 172.17.0.1/16,br-79c60d7ee5a9 UP 172.18.0.1/16,virbr0 DOWN 192.168.122.1/24,veth1a2b3c UP fe80::1/64,vnet0 UNKNOWN fe80::2/64,shim-br0@br0 UP 192.168.1.10/24,tailscale1 UNKNOWN 100.110.244.19/32,
 EOF
 }
@@ -97,7 +97,9 @@ EOF
 cat > "$TMP/schedule.json" <<'EOF'
 {
   "/boot/config/plugins/user.scripts/scripts/zfs-snapshot/script": { "frequency": "custom", "custom": "0 3 * * *", "id": "1" },
-  "/boot/config/plugins/user.scripts/scripts/cleanup-tmp/script": { "frequency": "disabled", "custom": "0 4 * * *", "id": "2" }
+  "/boot/config/plugins/user.scripts/scripts/cleanup-tmp/script": { "frequency": "disabled", "custom": "0 4 * * *", "id": "2" },
+  "/boot/config/plugins/user.scripts/scripts/plex-codec/script": { "frequency": "daily", "custom": "0 4 * * *", "id": "3" },
+  "/boot/config/plugins/user.scripts/scripts/empty-custom/script": { "frequency": "custom", "custom": "", "id": "4" }
 }
 EOF
 
@@ -189,6 +191,15 @@ expect_not_contains "$TMP/CLAUDE.md" "/dev/sdc1"
 expect_contains "$TMP/CLAUDE.md" "- unassigned.devices"
 expect_contains "$TMP/CLAUDE.md" "- ZFS Snapshot — Daily snapshots of tank/media [custom 0 3 * * *]"
 expect_contains "$TMP/CLAUDE.md" "- cleanup-tmp [disabled]"
+# User Scripts shows descriptions as HTML: tags go, entities are decoded, and
+# only "custom" shows the cron line (other frequencies keep a stale one).
+expect_contains "$TMP/CLAUDE.md" "- plex codec — Fix codecs (see https://example.org/a)! Tom & Jerry [daily]"
+expect_not_contains "$TMP/CLAUDE.md" "<br>"
+expect_not_contains "$TMP/CLAUDE.md" "[daily 0 4"
+expect_contains "$TMP/CLAUDE.md" "- cut desc — Long text"
+expect_not_contains "$TMP/CLAUDE.md" "<a href"
+expect_contains "$TMP/CLAUDE.md" "- empty custom [custom]"
+expect_contains "$TMP/CLAUDE.md" "- lt text — Warn if size < 5GB <x> \"q\" it's it's end"
 expect_not_contains "$TMP/CLAUDE.md" "[disabled 0 4"
 expect_contains "$TMP/CLAUDE.md" "- Lock Dataset"
 expect_not_contains "$TMP/CLAUDE.md" "- Lock Dataset —"
