@@ -73,16 +73,18 @@ Step by step, including console, login and phone:
    to `/boot/config/plugins/dockerMan/templates-user/my-claude-docker-proxy.xml`,
    then Docker tab → **Add Container** → pick *claude-docker-proxy* → **Apply**.
    See [Socket proxy](#socket-proxy).
-2. Same for `unraid-template.xml` (as `my-claude-unraid-manager.xml`). This
+2. Same for `unraid-template-host-scan.xml` (as `my-claude-host-scan.xml`):
+   the read-only host scanner, with autostart on. See [Host scan](#host-scan).
+3. Same for `unraid-template.xml` (as `my-claude-unraid-manager.xml`). This
    variant (test branch) is not in Community Applications; the Apps tab installs the regular version.
    Review the mounts (boot drive read-only, no shares by default) and apply.
    The two appdata paths default to `/mnt/user/appdata/…` like every Unraid
    template; if your appdata lives elsewhere (for example
    `/mnt/cache/appdata`), change them here: touching a path under `/mnt/user`
    that does not exist makes Unraid create a new share there.
-3. Docker tab → click claude-unraid-manager → **Console** and complete the login once
+4. Docker tab → click claude-unraid-manager → **Console** and complete the login once
    (see [Attaching to the Session](#attaching-to-the-session)).
-4. Optional: a `claude-unraid` command in the Unraid terminal,
+5. Optional: a `claude-unraid` command in the Unraid terminal,
    two lines in `/boot/config/go` (see [A host command](#a-host-command)).
 
 The image is `ghcr.io/mygrexit/claude-unraid-manager:beta`.
@@ -94,9 +96,9 @@ To build the image yourself instead, see
 
 The container reaches Docker through a filtering socket proxy, a second container that holds the real socket and passes on only an allowlist of API calls (see [Socket proxy](#socket-proxy)). Claude can list containers, read their logs, and start, stop and restart them; nothing else. Container inspect is refused too, because it shows every container's environment variables.
 
-With the raw Docker socket mounted instead (opt-in, not the default), it can also run host-level commands (like `zpool status` or `virsh list`) through a `host` wrapper: `host <command>` starts a short-lived privileged helper container (`alpine`) that enters the host's namespaces and runs the command there. Behind the proxy `host` is unavailable, and the host details below are missing from the scan until host reads move to a restricted path (planned: the Unraid API and an SSH forced command).
+With the raw Docker socket mounted instead (opt-in, not the default), it can also run host-level commands (like `zpool status` or `virsh list`) through a `host` wrapper: `host <command>` starts a short-lived privileged helper container (`alpine`) that enters the host's namespaces and runs the command there. Behind the proxy `host` is unavailable; host details come from the claude-host-scan container instead (see [Host scan](#host-scan)), and `host-status` asks it for a fresh scan.
 
-On every start (full detail only with the raw socket), a discovery script scans the host and generates a `CLAUDE.md` in the workspace with:
+On every start, a discovery script scans the host and generates a `CLAUDE.md` in the workspace with:
 - System info (Unraid version, CPU, RAM)
 - Storage topology (pools, datasets, array state, shares, encrypted datasets)
 - Running containers and their status
@@ -104,7 +106,9 @@ On every start (full detail only with the raw socket), a discovery script scans 
 - Which paths are mounted and whether they're read-only or read-write
 - Whether the container runs in host or bridge networking, and what that means
 
-Claude reads this file at the start of a session and should work from it. The scan is a snapshot from container start; Claude is told to use live commands for the current state.
+Claude reads this file at the start of a session and should work from it. The scan is a snapshot from container start; for the current state while debugging, Claude runs `host-status` (with the raw socket also `host …` commands).
+
+The scan avoids waking spun-down disks for nothing: btrfs is asked only for mounted filesystems (`btrfs filesystem show --mounted`; without it every block device is read), and share names come from Unraid's state in RAM instead of a listing of `/mnt/user`, which reaches into every array disk. There is no periodic scan.
 
 ## Security Model
 
@@ -167,6 +171,31 @@ To widen it (for example to allow `docker pull`), edit the *Allowed …*
 variables in the claude-docker-proxy template. They are the boundary: anything
 you add there, Claude can do without a way around it, and anything else it
 cannot.
+
+### Host scan
+
+Behind the proxy, Claude cannot run commands on the host. A third container,
+**claude-host-scan** (`unraid-template-host-scan.xml`, the same image with a
+different entrypoint), provides the host overview instead:
+
+- **What:** one fixed, read-only scan (`host-scan.sh`): Unraid version, CPU,
+  RAM, ZFS pools with `zpool status`, mounted btrfs filesystems, array state
+  with parity check and per-disk status from the md driver, pools, shares,
+  VMs, plugins, User Scripts, network interfaces.
+- **When:** at boot (autostart; the array is up and the disks spin then
+  anyway) and when Claude runs `host-status`. No timer, no daemon: it writes
+  the result and stops. A scan younger than a minute is reused. A scan on
+  request can wake spun-down disks, so Claude is told to use it while
+  debugging, not routinely.
+- **Where:** `/var/run/claude-host-scan` on the host (RAM, cleared at
+  reboot). The scanner mounts it read-write, claude-unraid-manager read-only.
+- **Boundary:** the scanner is privileged (it enters the host's namespaces,
+  like `host` does), but Claude cannot change what it runs. Through the proxy
+  it can only *start* the container; its command, image and mounts cannot be
+  changed through the proxy, and it cannot write to the result directory.
+- **Tested:** `tests/proxy-acceptance.sh` starts the scanner from its
+  template, checks that `host-status` triggers a new scan through the proxy
+  and that the manager cannot write to the result directory.
 
 ## Access Control
 

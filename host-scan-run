@@ -1,0 +1,40 @@
+#!/bin/bash
+# host-scan-run — entrypoint of the claude-host-scan container
+# (unraid-template-host-scan.xml).
+#
+# Runs host-scan.sh once on the Unraid host (nsenter into PID 1), writes the
+# result to $HOST_SCAN_OUT/scan.txt and exits. Nothing runs in between: no
+# timer, no daemon. It is started at boot (Unraid autostart, after the array
+# is up, when the disks spin anyway) and on request by `host-status` in
+# claude-unraid-manager, which can only start this container through the
+# socket proxy; it cannot change what it runs. A scan younger than
+# HOST_SCAN_MIN_INTERVAL seconds is kept instead of scanning again.
+#
+# The output directory is mounted read-write only here; the manager mounts
+# it read-only, so it cannot plant files this privileged container writes to.
+set -uo pipefail
+
+OUT="${HOST_SCAN_OUT:-/out}"
+SCRIPT="${HOST_SCAN_SCRIPT:-/usr/local/share/claude-unraid-manager/host-scan.sh}"
+MIN_INTERVAL="${HOST_SCAN_MIN_INTERVAL:-60}"
+case "$MIN_INTERVAL" in ''|*[!0-9]*) MIN_INTERVAL=60 ;; esac
+# How to reach the host; tests replace it with a plain shell.
+read -r -a ENTER <<< "${HOST_SCAN_ENTER:-nsenter -t 1 -m -u -i -n -p --}"
+
+last=$(sed -n 's/^::SCAN_AT:://p' "$OUT/scan.txt" 2>/dev/null | head -1)
+case "$last" in ''|*[!0-9]*) last=0 ;; esac
+now=$(date +%s)
+if [ $(( now - last )) -lt "$MIN_INTERVAL" ]; then
+  echo "host-scan: last scan is $(( now - last )) s old, kept."
+  exit 0
+fi
+
+tmp="$OUT/.scan.$$"
+if ! { echo "::SCAN_AT::$now"; "${ENTER[@]}" sh -c "$(cat "$SCRIPT")"; } > "$tmp" 2>/dev/null \
+   || ! grep -q '^::HOSTNAME::.' "$tmp"; then
+  rm -f "$tmp"
+  echo "host-scan: scan failed (is the container privileged with --pid=host?)" >&2
+  exit 1
+fi
+mv -f "$tmp" "$OUT/scan.txt"
+echo "host-scan: scan written ($(wc -l < "$OUT/scan.txt") lines)."

@@ -1,0 +1,32 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>claude-host-scan</Name>
+  <Repository>ghcr.io/mygrexit/claude-unraid-manager:beta</Repository>
+  <Registry>https://github.com/mygrexit/claude-unraid-manager/pkgs/container/claude-unraid-manager</Registry>
+  <Network>none</Network>
+  <MyIP/>
+  <Shell>bash</Shell>
+  <Privileged>true</Privileged>
+  <Support>https://github.com/mygrexit/claude-unraid-manager/issues</Support>
+  <Project>https://github.com/mygrexit/claude-unraid-manager</Project>
+  <ReadMe>https://github.com/mygrexit/claude-unraid-manager/tree/feat/socket-proxy#host-scan</ReadMe>
+  <License>MIT</License>
+  <Overview>Read-only host overview for claude-unraid-manager behind the socket proxy.
+
+It runs one fixed scan on the Unraid host (system, ZFS pools and zpool status, btrfs, array and parity check state, pools, shares, VMs, plugins, network), writes the result to /var/run/claude-host-scan (RAM) and stops. Nothing runs in between: no timer, no daemon, no disk writes.
+
+It runs at boot (enable autostart; the array is up and the disks spin then anyway) and whenever Claude runs host-status, which can only start this container through the proxy, not change what it does. A scan younger than a minute is reused. A scan on request may wake spun-down disks.
+
+It is privileged because it reads the host's own state (it enters the host's namespaces, like the host helper of the full mode). Its script is fixed in the image; claude-unraid-manager mounts the result directory read-only. The Docker tab shows it as stopped between scans; that is expected.</Overview>
+  <Category>Tools:System</Category>
+  <WebUI/>
+  <TemplateURL/>
+  <Icon>https://raw.githubusercontent.com/mygrexit/unraid-templates/main/images/claude-unraid-manager.png</Icon>
+  <ExtraParams>--pid=host --entrypoint /usr/local/bin/host-scan-run --memory 128m</ExtraParams>
+  <PostArgs/>
+  <DonateText/>
+  <DonateLink/>
+  <Requires>Install together with claude-docker-proxy and claude-unraid-manager. Enable autostart.</Requires>
+  <Config Name="Scan Directory" Target="/out" Default="/var/run/claude-host-scan" Mode="rw" Description="Where the scan is written (RAM, cleared at reboot). claude-unraid-manager mounts the same host directory read-only." Type="Path" Display="always" Required="true" Mask="false">/var/run/claude-host-scan</Config>
+  <Config Name="Minimum interval" Target="HOST_SCAN_MIN_INTERVAL" Default="60" Mode="" Description="Seconds: a scan younger than this is reused instead of scanning again." Type="Variable" Display="advanced" Required="false" Mask="false">60</Config>
+</Container>

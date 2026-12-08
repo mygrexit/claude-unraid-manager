@@ -9,6 +9,9 @@
 #     cp, export, rm, kill, update, prune are refused, and nothing changed
 #   - the manager image reaches the proxy through a read-only mount, reports
 #     proxy mode, refuses `host`, and writes a proxy-mode CLAUDE.md
+#   - the claude-host-scan container (unraid-template-host-scan.xml, this
+#     image) scans the host and stops; the manager can start it through the
+#     proxy (`host-status`) but cannot write to its result directory
 # Needs Docker and python3 (template parsing). Used by CI; safe on a dev box:
 # it only creates and removes containers named cum-acc-*.
 set -uo pipefail
@@ -16,10 +19,13 @@ set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 IMAGE=${1:?usage: proxy-acceptance.sh <manager-image>}
 TPL="$ROOT/unraid-template-socket-proxy.xml"
+SCAN_TPL="$ROOT/unraid-template-host-scan.xml"
 RAW=/var/run/docker.sock
 PROXY=cum-acc-proxy
 TARGET=cum-acc-target
+SCANNER=cum-acc-scan
 SOCKDIR=$(mktemp -d)
+SCANDIR=$(mktemp -d)
 # The proxy runs as uid 0 without capabilities, so it cannot write into a
 # directory another user owns. On Unraid dockerd creates the bind directory
 # as root; here it belongs to the CI user.
@@ -37,19 +43,27 @@ proxy() {
 }
 
 cleanup() {
-  raw rm -f "$PROXY" "$TARGET" >/dev/null 2>&1
+  raw rm -f "$PROXY" "$TARGET" "$SCANNER" >/dev/null 2>&1
   raw volume rm cum-acc-vol >/dev/null 2>&1
   raw network rm cum-acc-net >/dev/null 2>&1
-  rm -rf "$SOCKDIR"
+  rm -rf "$SOCKDIR" "$SCANDIR"
 }
 trap cleanup EXIT
 
-# ── Proxy, as the template defines it ────────────────────────────────────────
-mapfile -t spec < <(python3 -I - "$TPL" <<'EOF'
+# ── Containers as their templates define them ─────────────────────────────────
+# template_args <template> <name> <container dir> <host dir to use instead>
+# fills args (docker run …) and repo from an Unraid template: network,
+# privileged, extra parameters, every variable and path. The one directory
+# given is redirected to a temporary one; everything else is used as is.
+template_args() {
+  local tpl=$1 kind a b c line
+  local -a spec
+  mapfile -t spec < <(python3 -I - "$tpl" <<'EOF'
 import sys, xml.etree.ElementTree as ET
 t = ET.parse(sys.argv[1]).getroot()
 print("repo\t" + t.findtext("Repository"))
 print("network\t" + t.findtext("Network"))
+print("privileged\t" + (t.findtext("Privileged") or "false"))
 print("extra\t" + (t.findtext("ExtraParams") or ""))
 for c in t.findall("Config"):
     value = c.text if c.text is not None else (c.get("Default") or "")
@@ -59,24 +73,27 @@ for c in t.findall("Config"):
         print("path\t%s\t%s\t%s" % (value, c.get("Target"), c.get("Mode")))
 EOF
 )
-args=(run -d --name "$PROXY")
-for line in "${spec[@]}"; do
-  IFS=$'\t' read -r kind a b c <<< "$line"
-  case "$kind" in
-    repo) repo=$a ;;
-    network) args+=(--network "$a") ;;
-    extra)
-      # Word splitting is intended: ExtraParams is a flat list of flags.
-      # shellcheck disable=SC2206
-      args+=($a) ;;
-    env) args+=(-e "$a") ;;
-    path)
-      # The socket directory goes to a temporary directory instead of the
-      # host path the template names; everything else is used as is.
-      [ "$b" = /socket ] && a=$SOCKDIR
-      args+=(-v "$a:$b:$c") ;;
-  esac
-done
+  args=(run -d --name "$2")
+  for line in "${spec[@]}"; do
+    IFS=$'\t' read -r kind a b c <<< "$line"
+    case "$kind" in
+      repo) repo=$a ;;
+      network) args+=(--network "$a") ;;
+      privileged) [ "$a" = true ] && args+=(--privileged) ;;
+      extra)
+        # Word splitting is intended: ExtraParams is a flat list of flags.
+        # shellcheck disable=SC2206
+        args+=($a) ;;
+      env) args+=(-e "$a") ;;
+      path)
+        [ "$b" = "$3" ] && a=$4
+        args+=(-v "$a:$b:$c") ;;
+    esac
+  done
+}
+
+# ── Proxy ────────────────────────────────────────────────────────────────────
+template_args "$TPL" "$PROXY" /socket "$SOCKDIR"
 echo "proxy: docker ${args[*]} $repo"
 if ! raw "${args[@]}" "$repo" >/dev/null; then
   echo "could not start the proxy"; exit 1
@@ -87,6 +104,19 @@ net=$(raw inspect -f '{{.HostConfig.NetworkMode}}' "$PROXY")
 if [ "$net" = none ]; then pass "proxy has no network"; else fail "proxy network mode: $net"; fi
 
 raw run -d --name "$TARGET" alpine:3.21 sh -c 'echo hello-from-target; exec sleep 600' >/dev/null
+
+# ── Host scanner (this image, privileged) ────────────────────────────────────
+echo "host scanner"
+template_args "$SCAN_TPL" "$SCANNER" /out "$SCANDIR"
+# Rescan on every start here, so the test can see a start produce a new scan.
+args+=(-e HOST_SCAN_MIN_INTERVAL=0)
+echo "scanner: docker ${args[*]} $IMAGE"
+if raw "${args[@]}" "$IMAGE" >/dev/null; then pass "scanner started from its template"; else fail "scanner did not start"; fi
+for _ in $(seq 30); do [ -s "$SCANDIR/scan.txt" ] && break; sleep 1; done
+if grep -q '^::HOSTNAME::.' "$SCANDIR/scan.txt" 2>/dev/null; then pass "scanner wrote a host scan"; else fail "no scan: $(raw logs "$SCANNER" 2>&1 | tail -5)"; fi
+for _ in $(seq 10); do [ "$(raw inspect -f '{{.State.Running}}' "$SCANNER")" = false ] && break; sleep 1; done
+st=$(raw inspect -f '{{.State.Running}} {{.State.ExitCode}}' "$SCANNER")
+if [ "$st" = "false 0" ]; then pass "scanner stopped after the scan"; else fail "scanner state: $st"; fi
 sleep 1
 before_containers=$(raw ps -aq | sort | tr '\n' ' ')
 before_volumes=$(raw volume ls -q | sort | tr '\n' ' ')
@@ -202,6 +232,29 @@ if out=$(mgr 'generate-claude-md.sh >/dev/null && cat /workspace/CLAUDE.md' 2>&1
 else
   fail "generate-claude-md.sh in the manager: $out"
 fi
+# host-status: starts the scanner through the proxy and reads a new scan.
+scanmgr() {
+  raw run --rm -v "$SOCKDIR:/run/docker-proxy:ro" -v "$SCANDIR:/run/host-scan:ro" \
+    -e DOCKER_HOST=unix:///run/docker-proxy/docker.sock -e HOST_SCAN_CONTAINER="$SCANNER" \
+    -e HOST_SCAN_MIN_INTERVAL=0 "$IMAGE" bash -c "$1"
+}
+before_scan=$(sed -n 's/^::SCAN_AT:://p' "$SCANDIR/scan.txt")
+sleep 1
+out=$(scanmgr 'host-status' 2>&1)
+after_scan=$(sed -n 's/^::SCAN_AT:://p' "$SCANDIR/scan.txt")
+case "$out" in
+  *"=== BEGIN host status"*"System: "*"=== END host status ==="*) pass "host-status through the proxy" ;;
+  *) fail "host-status: $out" ;;
+esac
+if [ "${after_scan:-0}" -gt "${before_scan:-0}" ]; then pass "host-status triggered a new scan"; else fail "no new scan ($before_scan -> $after_scan)"; fi
+if scanmgr 'touch /run/host-scan/planted' >/dev/null 2>&1; then fail "manager can write to the scan directory"; else pass "scan directory read-only for the manager"; fi
+if out=$(scanmgr 'generate-claude-md.sh >/dev/null && cat /workspace/CLAUDE.md' 2>&1) \
+   && printf '%s' "$out" | grep -q 'by the claude-host-scan container'; then
+  pass "CLAUDE.md: host details from the scanner"
+else
+  fail "CLAUDE.md with scanner: $(printf '%s' "$out" | grep -i 'host scan' | head -3)"
+fi
+
 # With the raw socket mounted as well, the proxy is no boundary; say so.
 out=$(raw run --rm -v "$RAW:/var/run/docker.sock" -v "$SOCKDIR:/run/docker-proxy:ro" \
   -e DOCKER_HOST=unix:///run/docker-proxy/docker.sock "$IMAGE" docker-mode)

@@ -6,6 +6,7 @@
       "Bash(docker ps *)",
       "Bash(docker logs *)",
       "Bash(logs *)",
+      "Bash(host-status)",
       "Bash(docker inspect *)",
       "Bash(docker images *)",
       "Bash(docker stats --no-stream *)",

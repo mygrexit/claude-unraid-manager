@@ -51,6 +51,31 @@ lines() { get "$1" | tr '|' '\n' | sed '/^$/d'; }
 csv()   { get "$1" | sed 's/,$//; s/,/, /g'; }
 
 # Container snapshot; `docker ps` works with the raw socket and through the proxy.
+# "Commands: …" hints name `host` commands, which exist only with the raw socket.
+cmds() {
+  [ "$DOCKER_MODE" = full ] || return 0
+  echo "Commands: $1"
+  echo ""
+}
+
+# Behind the proxy the host scan comes from the claude-host-scan container
+# (host-scan-run), which writes it to a directory mounted here read-only. At
+# boot both containers start together, so give it a moment; if no scan is
+# there at all, ask for one (the proxy allows starting a container).
+HOST_SCAN_DIR="${HOST_SCAN_DIR:-/run/host-scan}"
+read_scan_file() {
+  local f="$HOST_SCAN_DIR/scan.txt" wait="${HOST_SCAN_START_WAIT:-30}" _
+  [ -d "$HOST_SCAN_DIR" ] || return 0
+  if [ ! -s "$f" ]; then
+    docker start "${HOST_SCAN_CONTAINER:-claude-host-scan}" >/dev/null 2>&1 || true
+    for _ in $(seq "$wait"); do
+      [ -s "$f" ] && break
+      sleep 1
+    done
+  fi
+  cat "$f" 2>/dev/null || true
+}
+
 list_containers() {
   local containers count
   containers=$(docker ps -a --format '- {{.Names}} ({{.Image}}, {{.Status}})' 2>/dev/null || true)
@@ -78,16 +103,21 @@ list_containers() {
   echo "_Auto-generated on $(date '+%Y-%m-%d %H:%M'). Do not edit — this section is refreshed on every container start._"
   echo ""
 
-  if [ "$DOCKER_MODE" = proxy ]; then
-    cat "$SNIP/docker-proxy.md"
-    echo ""
-    list_containers
-  elif [ "$DOCKER_MODE" = full ]; then
-    cat "$SNIP/docker-socket.md"
+  if [ "$DOCKER_MODE" = proxy ] || [ "$DOCKER_MODE" = full ]; then
+    if [ "$DOCKER_MODE" = proxy ]; then
+      cat "$SNIP/docker-proxy.md"
+      SCAN=$(read_scan_file)
+      printf '%s\n' "$SCAN" | grep -q '^::HOSTNAME::.' || SCAN=""
+    else
+      cat "$SNIP/docker-socket.md"
+      SCAN=$(host sh -c "$SCAN_SCRIPT" 2>/dev/null) || SCAN=""
+    fi
 
-    SCAN=$(host sh -c "$SCAN_SCRIPT" 2>/dev/null) || SCAN=""
-
-    if [ -z "$SCAN" ]; then
+    if [ -z "$SCAN" ] && [ "$DOCKER_MODE" = proxy ]; then
+      echo ""
+      echo "_No host scan: the claude-host-scan container has not written one (not installed or not started, or its directory is not mounted at \`$HOST_SCAN_DIR\`). System, storage, VM and plugin details are missing. Tell the user to check that container in the Docker tab; \`host-status\` tries again._"
+      echo ""
+    elif [ -z "$SCAN" ]; then
       echo ""
       echo "_Host scan failed (helper image not available or Docker unreachable), so system, storage, VM and plugin details are missing. Restart the container to retry, or run \`host uptime\` to check._"
       echo ""
@@ -104,6 +134,11 @@ list_containers() {
       echo "- **Unraid ${VERSION:-unknown}** | ${CPU:-unknown CPU} | ${RAM:-?} RAM | Hostname: ${HOST:-unknown}"
       echo "- ${UPTIME:-uptime unknown}"
       echo ""
+      if [ "$DOCKER_MODE" = proxy ]; then
+        SCAN_AT=$(get SCAN_AT)
+        echo "_Host details below were scanned at $(date -d "@${SCAN_AT:-0}" '+%Y-%m-%d %H:%M' 2>/dev/null || echo '?') by the claude-host-scan container. For the current state (with \`zpool status\`, parity check and per-disk status) run \`host-status\`._"
+        echo ""
+      fi
 
       # ── Storage ────────────────────────────────────────────────────────────
       echo "### Storage"
@@ -144,8 +179,7 @@ list_containers() {
           echo "Encrypted datasets: ${ZFS_ENCRYPTED}"
           echo ""
         fi
-        echo "Commands: \`host zpool status\`, \`host zfs list\`, \`host zpool scrub <pool>\`"
-        echo ""
+        cmds "\`host zpool status\`, \`host zfs list\`, \`host zpool scrub <pool>\`"
       fi
 
       if [ -n "$BTRFS" ]; then
@@ -153,8 +187,7 @@ list_containers() {
         echo ""
         echo "$BTRFS" | awk '{print "  " $0}'
         echo ""
-        echo "Commands: \`host btrfs filesystem show\`, \`host btrfs scrub status <mount>\`, \`host btrfs filesystem usage <mount>\`"
-        echo ""
+        cmds "\`host btrfs filesystem show\`, \`host btrfs scrub status <mount>\`, \`host btrfs filesystem usage <mount>\`"
       fi
 
       ARRAY_MDSTATE=$(printf '%s' "$ARRAY_STATE" | grep -oP '(?<=mdState=)\w+' || true)
@@ -162,8 +195,7 @@ list_containers() {
       if [ -n "$ARRAY_MDSTATE" ] && [ "${ARRAY_DISKS:-0}" != "0" ]; then
         echo "**Unraid array:** ${ARRAY_MDSTATE} (mdNumDisks=${ARRAY_DISKS})"
         echo ""
-        echo "Commands: \`host mdcmd status\`"
-        echo ""
+        cmds "\`host mdcmd status\`"
       elif [ -n "$ARRAY_MDSTATE" ]; then
         # Unraid 7 can run the array service with no data disks at all.
         echo "**Unraid array:** ${ARRAY_MDSTATE} with 0 data disks (pool-only setup; all data lives on pools)."
@@ -204,8 +236,7 @@ list_containers() {
           echo "- ${vm_name}${vm_state:+ (${vm_state})}"
         done <<< "$VMS"
         echo ""
-        echo "Commands: \`host virsh list --all\`, \`host virsh dominfo <vm>\`"
-        echo ""
+        cmds "\`host virsh list --all\`, \`host virsh dominfo <vm>\`"
       fi
 
       # ── Plugins ────────────────────────────────────────────────────────────

@@ -31,6 +31,8 @@ if command -v zpool >/dev/null 2>&1; then
   echo "::ZFS_DATASETS::$(zfs list -Ho name,used,avail,mountpoint 2>/dev/null | head -30 | tr "\n" "|")"
   # -t: snapshots inherit the property and would be listed too.
   echo "::ZFS_ENCRYPTED::$(zfs get -Ho name,value encryption -t filesystem,volume 2>/dev/null | grep -v "off$" | awk "{print \$1}" | tr "\n" ",")"
+  # Vdevs, errors, scrub state; shown by host-status, not in CLAUDE.md.
+  echo "::ZFS_STATUS::$(zpool status 2>/dev/null | tr "\n" "|")"
 fi
 if command -v btrfs >/dev/null 2>&1; then
   # Mounted filesystems only, from the kernel: without --mounted, btrfs reads
@@ -39,6 +41,9 @@ if command -v btrfs >/dev/null 2>&1; then
   echo "::BTRFS::$(btrfs filesystem show --mounted 2>/dev/null | tr "\n" "|")"
 fi
 echo "::ARRAY_STATE::$(mdcmd status 2>/dev/null | grep -E "^mdState=|^mdNumDisks=" | tr "\n" "|")"
+# Parity check progress and per-slot device, status and error count (md
+# driver state, no disk access); shown by host-status. Empty slots dropped.
+echo "::ARRAY_DETAIL::$(mdcmd status 2>/dev/null | grep -E "^(mdResync|mdResyncPos|mdResyncSize|mdResyncAction|rdevName\.[0-9]+|rdevStatus\.[0-9]+|rdevNumErrors\.[0-9]+)=" | grep -v "=$" | tr "\n" "|")"
 # Share names from emhttp's state file (RAM); before emhttp has written it,
 # from the share configs on the flash drive. Both name the same shares.
 shares=$(sed -n 's/^\["\{0,1\}\([^]"]*\)"\{0,1\}\]$/\1/p' "${SCAN_ROOT:-}/var/local/emhttp/shares.ini" 2>/dev/null)
