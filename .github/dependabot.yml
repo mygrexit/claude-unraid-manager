@@ -1,18 +1,26 @@
 version: 2
 updates:
-  # Keeps the SHA-pinned actions in the workflow current.
+  # Keeps the SHA-pinned actions in the workflow current. Once a month, all
+  # of them in one pull request.
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
+    groups:
+      actions:
+        patterns: ['*']
 
   # Keeps the base images current, above all the guardian's Docker filter
-  # (wollomatic/socket-proxy, pinned by digest in the Dockerfile). Every
-  # update runs the guardian acceptance test before it can be merged.
+  # (wollomatic/socket-proxy, pinned by digest in the Dockerfile). Once a
+  # month, one pull request; it runs the guardian acceptance test before it
+  # can be merged.
   - package-ecosystem: docker
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
+    groups:
+      images:
+        patterns: ['*']
     ignore:
       # Node only fetches the Claude Code binary at build time.
       - dependency-name: node
