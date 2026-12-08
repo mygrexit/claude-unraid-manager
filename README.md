@@ -64,7 +64,20 @@ and work as before (full access). To switch:
    `/var/run/claude-guardian`, access mode read-only. Apply.
 
 The log then says "Docker: through the guardian's filter". Login, settings,
-history and your Custom section stay. To go back, swap the two paths again.
+history and your Custom section stay.
+
+### Full access instead
+
+Without the guardian, Claude gets the raw Docker socket: every Docker call
+and any host command, as root. Edit claude-unraid-manager:
+
+1. Remove the path `/run/guardian`, if it is there.
+2. Add a path with container path `/var/run/docker.sock`, host path
+   `/var/run/docker.sock`, access mode read/write. Apply.
+
+The log then says "Docker: raw socket mounted". If the guardian is
+installed, you can remove it. While the raw socket is mounted it is used
+anyway, guardian or not.
 
 ## More
 

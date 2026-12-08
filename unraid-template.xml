@@ -33,11 +33,14 @@ An Anthropic account: a claude.ai subscription (also needed for Remote Control) 
 5. Optional: a `claude-unraid` command in the Unraid terminal. Two lines in /boot/config/go, shown in the guide (step 4); the container does not write to your host for this.
 Full walkthrough: https://github.com/mygrexit/claude-unraid-manager/blob/main/docs/getting-started.md
 
+**Full access instead (no guardian)**
+Remove the Guardian path and add a path /var/run/docker.sock → /var/run/docker.sock, read/write. Claude then has every Docker call and any host command, as root. Details: https://github.com/mygrexit/claude-unraid-manager#full-access-instead
+
 **Beta**
 Tested on the author's two Unraid 7.3.3 servers (ZFS pool-only), not on a range of setups. It is an AI agent: its rules shape what it does, they do not guarantee it.
 
 **Warning**
-Behind the guardian this container cannot create containers or run host commands; the guardian's allowlist is the boundary. Mounting the raw Docker socket instead (opt-in, see the README) makes it root-equivalent on your server, and then the guard rails reduce accidents but are not a security boundary. If you would not do the same work yourself on the Unraid command line, do not install this. Review every action before confirming. Keep backups. The author accepts no liability for data loss or misconfiguration.</Overview>
+Behind the guardian this container cannot create containers or run host commands; the guardian's allowlist is the boundary. Mounting the raw Docker socket instead (see Full access above) makes it root-equivalent on your server, and then the guard rails reduce accidents but are not a security boundary. If you would not do the same work yourself on the Unraid command line, do not install this. Review every action before confirming. Keep backups. The author accepts no liability for data loss or misconfiguration.</Overview>
   <Changes>
 ### 0.2.0-beta.1 (2026-12-08)
 - New companion app claude-unraid-manager-guardian (same image, second container). It holds the Docker socket and lets Claude only list containers, read logs and stats, start, stop and restart; container inspect (passwords in container settings), exec, create, remove and pull are refused. Host details come from its fixed read-only scan; `host-status` asks it for a fresh one. New installs use it by default. Idea and first version of the socket proxy: drxen00 (PR #6).

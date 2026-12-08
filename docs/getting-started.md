@@ -57,7 +57,9 @@ Settings worth a look; leave everything else at its default:
 
 Do **not** enable Privileged, and do not add `/var/run/docker.sock` as a
 path: Docker access goes through the guardian. Mounting the raw socket as
-well turns the guardian off as a boundary.
+well turns the guardian off as a boundary. If you want full access instead,
+without the guardian, see
+[Full access instead](../README.md#full-access-instead).
 
 Click **Apply**. Unraid pulls the image (about 500 MB) and starts the
 container. Wait until the Docker tab shows it as started, then click the
