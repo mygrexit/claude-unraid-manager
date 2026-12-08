@@ -161,10 +161,13 @@ api_code() {
   raw run --rm -v "$SOCKDIR:/run/guardian:ro" --entrypoint curl "$IMAGE" \
     -s -o /dev/null -w '%{http_code}' --unix-socket /run/guardian/docker.sock -X "$1" "http://localhost$2" 2>/dev/null
 }
-for req in "GET /_ping" "GET /v1.24/_ping" "GET /v1.41/containers/json"; do
+for req in "GET /_ping" "GET /v1.41/_ping" "GET /v1.41/containers/json"; do
   code=$(api_code "${req% *}" "${req#* }")
   if [ "$code" = 200 ]; then pass "$req allowed"; else fail "$req: $code"; fi
 done
+# 1.24 passes the filter; a newer daemon may then refuse it as too old (400).
+code=$(api_code GET /v1.24/_ping)
+case "$code" in 200|400) pass "GET /v1.24/_ping passes the filter ($code)" ;; *) fail "GET /v1.24/_ping: $code" ;; esac
 for req in "GET /v1.12/_ping" "GET /v1.23/containers/json" "POST /v1.23/containers/$TARGET/start" "GET /v1.9/version"; do
   code=$(api_code "${req% *}" "${req#* }")
   case "$code" in 403|405) pass "$req refused" ;; *) fail "$req: $code" ;; esac
