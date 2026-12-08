@@ -35,7 +35,7 @@ if [ -n "${CLAUDE_LANG:-}" ]; then
 
 ## Language
 
-Respond in ${CLAUDE_LANG}. Use English for technical terms (Docker, ZFS, container names, CLI commands).
+Respond in ${CLAUDE_LANG}, and write the descriptions in permission prompts in it too. Use English for technical terms (Docker, ZFS, container names, CLI commands).
 
 EOF
 fi
