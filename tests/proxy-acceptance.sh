@@ -32,7 +32,11 @@ chmod 777 "$SOCKDIR"
 
 FAIL=0
 pass() { echo "  ok   $1"; }
-fail() { echo "  FAIL $1"; FAIL=1; }
+fail() {
+  echo "  FAIL $1"; FAIL=1
+  # CI logs are not always at hand; annotations are.
+  if [ -n "${GITHUB_ACTIONS:-}" ]; then printf '::error title=guardian acceptance::%s\n' "$(printf '%s' "$1" | tr '\n' ' ' | cut -c1-900)"; fi
+}
 raw() { env -u DOCKER_HOST docker "$@"; }
 # Client side: the manager image's own Docker CLI, as root (the filtered
 # socket is 0600 root), through the same read-only mount the template uses.
@@ -106,12 +110,12 @@ if ! raw "${args[@]}" "$IMAGE" "${post[@]}" >/dev/null; then
   echo "could not start the guardian"; exit 1
 fi
 for _ in $(seq 30); do [ -S "$SOCKDIR/docker.sock" ] && [ -S "$SOCKDIR/scan.sock" ] && break; sleep 1; done
-if [ -S "$SOCKDIR/docker.sock" ] && [ -S "$SOCKDIR/scan.sock" ]; then pass "guardian sockets created"; else fail "guardian sockets missing"; raw logs "$GUARDIAN"; exit 1; fi
+if [ -S "$SOCKDIR/docker.sock" ] && [ -S "$SOCKDIR/scan.sock" ]; then pass "guardian sockets created"; else fail "guardian sockets missing: $(raw logs "$GUARDIAN" 2>&1 | tail -8)"; exit 1; fi
 net=$(raw inspect -f '{{.HostConfig.NetworkMode}}' "$GUARDIAN")
 if [ "$net" = none ]; then pass "guardian has no network"; else fail "guardian network mode: $net"; fi
 if raw exec "$GUARDIAN" healthcheck; then pass "guardian healthcheck"; else fail "guardian healthcheck fails"; fi
 # shellcheck disable=SC2016  # expanded inside the guardian
-filter_status=$(raw exec "$GUARDIAN" sh -c 'grep -E "^(CapEff|CapBnd|NoNewPrivs)" "/proc/$(pgrep -x socket-proxy | head -1)/status"' 2>&1)
+filter_status=$(raw exec "$GUARDIAN" sh -c 'grep -E "^(CapEff|CapBnd|NoNewPrivs)" "/proc/$(pgrep -P "$(cat /dev/shm/claude-guardian.pid)" -x socket-proxy)/status"' 2>&1)
 case "$filter_status" in
   *"CapEff:"*0000000000000000*"CapBnd:"*0000000000000000*"NoNewPrivs:"*1*) pass "Docker filter runs without capabilities" ;;
   *) fail "Docker filter privileges: $filter_status" ;;
@@ -253,7 +257,7 @@ else
   fail "generate-claude-md.sh in the manager: $out"
 fi
 # host-status: a new scan from the guardian.
-guardian_scan_at() { raw exec "$GUARDIAN" sed -n 's/^::SCAN_AT:://p' /run/claude-guardian-scan/scan.txt 2>/dev/null; }
+guardian_scan_at() { raw exec "$GUARDIAN" sed -n 's/^::SCAN_AT:://p' /dev/shm/claude-guardian-scan/scan.txt 2>/dev/null; }
 before_scan=$(guardian_scan_at)
 sleep 1
 out=$(mgr 'host-status' 2>&1)
@@ -266,7 +270,9 @@ if [ "${after_scan:-0}" -gt "${before_scan:-0}" ]; then pass "host-status trigge
 
 # ── Guardian restarts when a service dies ────────────────────────────────────
 echo "guardian: recovery"
-raw exec "$GUARDIAN" pkill -x socket-proxy
+# --pid=host: only the guardian's own filter, not another socket-proxy on this machine.
+# shellcheck disable=SC2016  # expanded inside the guardian
+raw exec "$GUARDIAN" sh -c 'pkill -P "$(cat /dev/shm/claude-guardian.pid)" -x socket-proxy'
 for _ in $(seq 30); do
   [ "$(raw inspect -f '{{.RestartCount}}' "$GUARDIAN")" -ge 1 ] && [ -S "$SOCKDIR/docker.sock" ] && break
   sleep 1

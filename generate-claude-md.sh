@@ -65,14 +65,19 @@ cmds() {
 # moment.
 GUARDIAN_DIR="${GUARDIAN_DIR:-/run/guardian}"
 GUARDIAN_DIR="${GUARDIAN_DIR%/}"
+# The directory of a proxy socket DOCKER_HOST points at (also an older or
+# other proxy's) is no path for Claude to work in either.
+PROXY_DIR=""
+case "${DOCKER_HOST:-}" in unix://*/*) PROXY_DIR=$(dirname "${DOCKER_HOST#unix://}") ;; esac
 read_guardian_scan() {
   local sock="$GUARDIAN_DIR/scan.sock" wait="${HOST_SCAN_START_WAIT:-30}" _
+  [ -d "$GUARDIAN_DIR" ] || return 0
   for _ in $(seq "$wait"); do
     [ -S "$sock" ] && break
     sleep 1
   done
   [ -S "$sock" ] || return 0
-  echo cached | timeout 90 socat -t 85 - "UNIX-CONNECT:$sock" 2>/dev/null || true
+  echo cached | timeout 135 socat -t 130 - "UNIX-CONNECT:$sock" 2>/dev/null || true
 }
 
 list_containers() {
@@ -333,11 +338,11 @@ list_containers() {
   # One "escaped-path mode" line per user mount. An over-mounted path keeps its
   # last entry; submounts of a listed path (Docker binds recursively) are folded in.
   user_mounts() {
-    awk -v ro="$RO_RE" -v guardian="$GUARDIAN_DIR" '{
+    awk -v ro="$RO_RE" -v guardian="$GUARDIAN_DIR" -v proxydir="$PROXY_DIR" '{
       mp = $5
       if (mp == "/" || mp ~ "^/(proc|sys|dev)(/|$)" || mp ~ "^/etc/(hosts|hostname|resolv\\.conf)$" ||
           mp == "/root" || mp ~ "^/root/" || mp == "/workspace" || mp ~ "docker\\.sock$" ||
-          mp == guardian) next
+          mp == guardian || mp == proxydir) next
       print mp, (($6 ~ ro || $NF ~ ro) ? "read-only" : "read-write")
     }' "$MOUNTINFO" 2>/dev/null | tac | awk '!seen[$1]++' | LC_ALL=C sort \
       | awk '{ if (keep != "" && index($1, keep "/") == 1) next; keep = $1; print }'

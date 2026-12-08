@@ -41,6 +41,7 @@ Behind the guardian this container cannot create containers or run host commands
   <Changes>
 ### Unreleased (test branch feat/socket-proxy)
 - Docker access goes through the guardian (claude-unraid-manager-guardian, the same image as a second container) instead of the raw socket: a filter that refuses container inspect, exec, create and everything else beyond list, logs, start, stop and restart. `host` is unavailable in this mode; host details come from the guardian's read-only scan, and `host-status` asks it for a fresh one.
+- From the earlier test build with three containers: remove claude-docker-proxy and claude-host-scan (Docker tab → Remove), install the guardian, then edit this container and apply the current template (its Guardian path replaces the proxy and scan paths).
 
 ### 0.1.0-beta.8 (2026-10-15)
 - Guard: cron and `at` entries, and `emcmd` (Unraid's web-API command), made through `host` ask first; they would run outside the read-only view of the flash drive. `busybox` and `smbclient` are recognised like `mount` and the other network tools.

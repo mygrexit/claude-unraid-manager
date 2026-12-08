@@ -28,7 +28,7 @@ DIR="${GUARDIAN_DIR:-/guardian}"
 RAW="${GUARDIAN_DOCKER_SOCK:-/var/run/docker.sock}"
 LOGLEVEL="${GUARDIAN_LOGLEVEL:-INFO}"
 case "$LOGLEVEL" in DEBUG|INFO|WARN|ERROR) ;; *) LOGLEVEL=INFO ;; esac
-PIDFILE=/run/claude-guardian.pid
+PIDFILE=/dev/shm/claude-guardian.pid
 
 if [ ! -S "$RAW" ]; then
   echo "guardian: no Docker socket at $RAW; mount /var/run/docker.sock (see the template)." >&2
@@ -50,9 +50,10 @@ ALLOW_HEAD="$API/_ping"
 ALLOW_POST="$API/containers/$NAME/(start|stop|restart)"
 
 children=()
+startscan=""
 stop() {
-  kill "${children[@]}" 2>/dev/null
-  wait 2>/dev/null
+  kill "${children[@]}" $startscan 2>/dev/null
+  wait "${children[@]}" 2>/dev/null
   rm -f "$DIR/docker.sock" "$DIR/scan.sock" "$PIDFILE"
 }
 trap 'stop; exit 0' TERM INT
@@ -74,8 +75,11 @@ env -i setpriv --no-new-privs --inh-caps=-all --bounding-set=-all -- \
 children+=($!)
 
 # The scan service: one guardian-scan per connection. It reads one word of
-# the request and nothing else.
-socat "UNIX-LISTEN:$DIR/scan.sock,fork,mode=0600,unlink-early" EXEC:/usr/local/bin/guardian-scan &
+# the request and nothing else. -t: after the client has sent its word
+# (end of its input), wait for the scan's reply instead of socat's default
+# half second; a scan is bounded by HOST_SCAN_TIMEOUT. At most 8
+# connections at a time.
+socat -t 150 "UNIX-LISTEN:$DIR/scan.sock,fork,max-children=8,mode=0600,unlink-early" EXEC:/usr/local/bin/guardian-scan &
 children+=($!)
 
 echo $$ > "$PIDFILE"
@@ -88,6 +92,7 @@ echo "guardian: allowed POST $ALLOW_POST"
 # anyway), so the manager finds one ready.
 ( for _ in $(seq 20); do [ -S "$DIR/scan.sock" ] && break; sleep 0.5; done
   echo fresh | /usr/local/bin/guardian-scan >/dev/null ) &
+startscan=$!
 
 wait -n "${children[@]}"
 echo "guardian: a service stopped; exiting so that Docker restarts the guardian." >&2

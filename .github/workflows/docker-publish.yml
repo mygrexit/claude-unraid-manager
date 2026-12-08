@@ -88,7 +88,7 @@ jobs:
           docker run --rm claude-unraid-manager:smoke bash -c 'logs; test $? -eq 64'
           docker run --rm claude-unraid-manager:smoke bash -c 'claude-login --status | grep -q "not logged in"'
           # The guardian runs this image with `guardian`: the filter binary, socat, setpriv, flock, nsenter.
-          docker run --rm claude-unraid-manager:smoke bash -c 'command -v nsenter setpriv flock socat socket-proxy && test -r /usr/local/share/claude-unraid-manager/host-scan.sh && host-status; test $? -eq 69'
+          docker run --rm claude-unraid-manager:smoke bash -c 'for c in nsenter setpriv flock socat socket-proxy mountpoint timeout; do command -v "$c" >/dev/null || exit 1; done && test -r /usr/local/share/claude-unraid-manager/host-scan.sh && host-status; test $? -eq 69'
           # No /host/boot in CI: the guard stays silent on a flash-drive write (the kernel refuses it at runtime).
           docker run --rm claude-unraid-manager:smoke bash -c 'out=$(echo "{\"tool_input\":{\"command\":\"host sh -c \\\"echo x > /boot/config/go\\\"\"}}" | claude-guard); test $? -eq 0 && test -z "$out"'
           # With a read-write /host/boot (fixture mountinfo) the same command must ask, proving the mountinfo check works inside the image.

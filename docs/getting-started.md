@@ -45,6 +45,11 @@ Read the files before applying them. Then Docker tab → **Add Container**:
 Unraid stores the templates on the flash drive, as it does for every
 container; nothing else is written there.
 
+Coming from the earlier test build with three containers? Remove
+*claude-docker-proxy* and *claude-host-scan* in the Docker tab, install the
+guardian as above, and re-apply the downloaded manager template: its
+*Guardian* path replaces the old proxy and scan paths.
+
 ## 3. Fill in the template
 
 Settings worth a look; leave everything else at its default:

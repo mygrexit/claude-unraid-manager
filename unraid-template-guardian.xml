@@ -25,7 +25,7 @@ Install this first, with autostart on, then claude-unraid-manager. Without it, C
   <WebUI/>
   <TemplateURL/>
   <Icon>https://raw.githubusercontent.com/mygrexit/unraid-templates/main/images/claude-unraid-manager.png</Icon>
-  <ExtraParams>--pid=host --memory 128m --restart unless-stopped</ExtraParams>
+  <ExtraParams>--pid=host --memory 128m --restart unless-stopped -e TINI_SUBREAPER=1</ExtraParams>
   <PostArgs>/usr/local/bin/guardian</PostArgs>
   <DonateText/>
   <DonateLink/>

@@ -17,8 +17,9 @@ set -uo pipefail
 
 SHARE="${CLAUDE_MD_SHARE:-/usr/local/share/claude-unraid-manager}"
 SOCK="${GUARDIAN_DIR:-/run/guardian}/scan.sock"
-WAIT="${HOST_SCAN_WAIT:-60}"
-case "$WAIT" in ''|*[!0-9]*) WAIT=60 ;; esac
+# The guardian bounds a scan to 60 s, plus a scan another request started.
+WAIT="${HOST_SCAN_WAIT:-130}"
+case "$WAIT" in ''|*[!0-9]*) WAIT=130 ;; esac
 
 if [ $# -gt 0 ]; then
   echo "usage: host-status" >&2

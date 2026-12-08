@@ -10,7 +10,7 @@ for cmd in socat flock perl python3 tmux jq; do
   command -v "$cmd" >/dev/null || { echo "tests/run.sh needs $cmd" >&2; exit 1; }
 done
 TMP=$(mktemp -d)
-trap 'stop_scan_server; rm -rf "$TMP"' EXIT
+trap 'stop_scan_server 2>/dev/null || true; rm -rf "$TMP"' EXIT
 
 FAIL=0
 pass() { echo "  ok   $1"; }
@@ -153,7 +153,7 @@ start_scan_server() {
   local dir=$1 _; shift
   stop_scan_server
   mkdir -p "$dir"
-  env "$@" socat "UNIX-LISTEN:$dir/scan.sock,fork,mode=0600,unlink-early" "EXEC:$ROOT/guardian-scan" 2>/dev/null &
+  env "$@" socat -t 150 "UNIX-LISTEN:$dir/scan.sock,fork,max-children=8,mode=0600,unlink-early" "EXEC:$ROOT/guardian-scan" 2>/dev/null &
   SCAN_SERVER_PID=$!
   for _ in $(seq 50); do [ -S "$dir/scan.sock" ] && return 0; sleep 0.1; done
   fail "scan server did not start"
@@ -675,6 +675,19 @@ if [ "$(scan_at)" -le "$(date +%s)" ]; then pass "a scan from the future is repl
 rm -f "$HS/cache/scan.txt"
 out=$(gs cached)
 if grep -q '^::HOSTNAME::tower' <<< "$out"; then pass "cached without a scan: scans"; else fail "cached, empty cache: $out"; fi
+# A hung scan is killed after HOST_SCAN_TIMEOUT and does not keep the lock.
+printf '#!/bin/sh\nsleep 30\n' > "$HS/hang30"; chmod +x "$HS/hang30"
+start=$(date +%s)
+st=0; out=$(gs fresh HOST_SCAN_MIN_INTERVAL=0 HOST_SCAN_TIMEOUT=1 HOST_SCAN_ENTER="$HS/hang30") || st=$?
+if [ "$st" = 1 ] && [[ "$out" == "::SCAN_ERROR::"* ]] && [ $(( $(date +%s) - start )) -lt 10 ]; then pass "hung scan: killed after the timeout"; else fail "hung scan: $st $out"; fi
+if flock -n "$HS/cache/lock" true; then pass "hung scan: lock released"; else fail "hung scan: lock still held"; fi
+# A cached scan is served while another scan holds the lock.
+flock "$HS/cache/lock" sleep 3 & locker=$!
+sleep 0.3
+start=$(date +%s)
+out=$(gs cached)
+if grep -q '^::HOSTNAME::tower' <<< "$out" && [ $(( $(date +%s) - start )) -lt 2 ]; then pass "cached: served without waiting for a running scan"; else fail "cached waited for the lock"; fi
+wait "$locker"
 # Two requests at once: one scan, both get it.
 rm -f "$HS/cache/scan.txt"
 gs fresh > "$HS/r1" & gs fresh > "$HS/r2"; wait
@@ -712,6 +725,12 @@ if [ "$st" = 0 ]; then pass "large scan accepted"; else fail "large scan: $st $(
 start_scan_server "$GD" HOST_SCAN_CACHE="$HS/cache" HOST_SCAN_SCRIPT="$HS/scan-script" HOST_SCAN_ENTER=false HOST_SCAN_MIN_INTERVAL=0
 st=0; out=$(hstat HOST_SCAN_WAIT=5) || st=$?
 if [ "$st" = 1 ] && [[ "$out" == *"host scan failed"* ]]; then pass "failed scan reported"; else fail "failed scan: $st $out"; fi
+# A scan that takes a few seconds (a real one does) still gets through:
+# the server waits for the reply after the client has sent its word.
+printf '#!/bin/sh\nsleep 2\nexec "$@"\n' > "$HS/slow"; chmod +x "$HS/slow"
+start_scan_server "$GD" HOST_SCAN_CACHE="$HS/cache-slow" HOST_SCAN_SCRIPT="$HS/scan-script" HOST_SCAN_ENTER="$HS/slow"
+st=0; out=$(hstat HOST_SCAN_WAIT=10) || st=$?
+if [ "$st" = 0 ] && [[ "$out" == *"System: Unraid 7.0.1"* ]]; then pass "slow scan (2 s) arrives"; else fail "slow scan: $st $out"; fi
 # A scan that does not finish: give up after the wait.
 printf '#!/bin/sh\nsleep 4\n' > "$HS/hang"; chmod +x "$HS/hang"
 start_scan_server "$GD" HOST_SCAN_CACHE="$HS/cache-hang" HOST_SCAN_SCRIPT="$HS/scan-script" HOST_SCAN_ENTER="$HS/hang"
