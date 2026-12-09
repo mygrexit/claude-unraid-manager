@@ -28,7 +28,7 @@ fail() {
 }
 # A command that stops the script under set -e, named in CI.
 if [ -n "${GITHUB_ACTIONS:-}" ]; then
-  trap 'printf "::error title=tests/run.sh::stopped at line %s: %s\n" "$LINENO" "$(printf "%s" "$BASH_COMMAND" | cut -c1-300)"' ERR
+  trap '[[ $- == *e* ]] && printf "::error title=tests/run.sh::stopped at line %s: %s\n" "$LINENO" "$(printf "%s" "$BASH_COMMAND" | cut -c1-300)"' ERR
 fi
 expect_contains()     { if grep -qF -- "$2" "$1"; then pass "contains: $2"; else fail "missing: $2"; fi; }
 expect_not_contains() { if grep -qF -- "$2" "$1"; then fail "unexpected: $2"; else pass "absent: $2"; fi; }
@@ -1049,12 +1049,13 @@ else
 fi
 kill "$GA_PID" "$SYSLOG_PID" 2>/dev/null; wait "$GA_PID" "$SYSLOG_PID" 2>/dev/null || true
 
-# Rate limit, deterministic: the bucket file says the budget is spent.
+# Rate limit, deterministic: the bucket file says the budget is spent, last
+# refilled a minute from now (no refill however slow this machine is).
 ga() { printf '%s\n' "$1" | env AUDIT_STATE="$GA/rl" AUDIT_RATE=3 AUDIT_BYTE_RATE=1000 AUDIT_SYSLOG_SOCKET= bash "$ROOT/guardian-audit" 2>&1; }
-mkdir -p "$GA/rl"; echo "$(date +%s%3N) 0 9000000 0" > "$GA/rl/bucket"
+mkdir -p "$GA/rl"; echo "$(( $(date +%s%3N) + 60000 )) 0 9000000 0" > "$GA/rl/bucket"
 out=$(ga "claude-audit over the line budget")
 if [ -z "$out" ] && [ "$(cut -d' ' -f4 "$GA/rl/bucket")" = 1 ]; then pass "guardian-audit: no lines left in the budget, dropped and counted"; else fail "line budget: '$out' $(cat "$GA/rl/bucket")"; fi
-echo "$(date +%s%3N) 9000000 50000 1" > "$GA/rl/bucket"
+echo "$(( $(date +%s%3N) + 60000 )) 9000000 50000 1" > "$GA/rl/bucket"
 out=$(ga "claude-audit $(head -c 200 /dev/zero | tr '\0' x)")
 if [ -z "$out" ] && [ "$(cut -d' ' -f4 "$GA/rl/bucket")" = 2 ]; then pass "guardian-audit: a long line over the byte budget is dropped"; else fail "byte budget: '$out' $(cat "$GA/rl/bucket")"; fi
 # A second later the line budget has 3 lines again; the drops are reported first.
