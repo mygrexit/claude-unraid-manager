@@ -356,6 +356,22 @@ else
 fi
 if raw exec "$GUARDIAN" healthcheck; then pass "guardian healthy after the flood"; else fail "guardian unhealthy after the flood"; fi
 
+# ── The file check stops: only it restarts, not the guardian ─────────────────
+echo "guardian: file check stops"
+restarts=$(raw inspect -f '{{.RestartCount}}' "$GUARDIAN")
+watch_starts() { raw logs "$GUARDIAN" 2>&1 | grep -c 'guardian-watch: audit and guard files compared'; }
+before=$(watch_starts)
+raw exec "$GUARDIAN" pkill -x guardian-watch || true
+for _ in $(seq 15); do [ "$(watch_starts)" -gt "$before" ] && break; sleep 1; done
+if [ "$(raw inspect -f '{{.RestartCount}}' "$GUARDIAN")" = "$restarts" ] \
+   && raw logs "$GUARDIAN" 2>&1 | grep -q 'the file check (guardian-watch) stopped' \
+   && [ "$(watch_starts)" -gt "$before" ] \
+   && proxy version >/dev/null 2>&1; then
+  pass "file check stopped: started again, the guardian and its Docker filter kept running"
+else
+  fail "file check stop: restarts $restarts -> $(raw inspect -f '{{.RestartCount}}' "$GUARDIAN"), $(raw logs "$GUARDIAN" 2>&1 | grep -E 'guardian-watch|file check' | tail -3)"
+fi
+
 # ── Guardian restarts when a service dies ────────────────────────────────────
 echo "guardian: recovery"
 # --pid=host: only the guardian's own filter, not another socket-proxy on this machine.

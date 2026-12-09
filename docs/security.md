@@ -113,8 +113,9 @@ adds files to `/usr/bin` and `/usr/lib`; that alone is not reported, an
 upgraded one is. While the two containers run different images (one updated,
 the other not yet), the check pauses and says so once.
 
-**Robustness:** if the filter, the scan service, the audit log service or
-the file check stops, the guardian exits and Docker restarts it (`--restart unless-stopped`);
+**Robustness:** the file check restarts itself a minute after it stops, and
+the guardian's other services keep running meanwhile. If the filter, the scan
+service or the audit log service stops, the guardian exits and Docker restarts it (`--restart unless-stopped`);
 a healthcheck watches all three sockets. At boot Unraid starts containers in the Docker tab's order, so
 keep the guardian above claude-unraid-manager. If it comes up later anyway,
 claude-unraid-manager waits up to a minute at start, then starts Claude and
@@ -311,10 +312,9 @@ of them a wall:
   in the guardian's log and the syslog.
 
 A settings file's `env` reaches the hooks. They run with a fixed `PATH` and
-`HOME` (jq would load `~/.jq`) and ignore `BASH_ENV`; `LD_PRELOAD` cannot be
-shut out from inside a script, so the managed settings set it, together with
-`LD_LIBRARY_PATH` and `BASH_ENV`, to empty, and they take precedence over
-every other settings file. When the container starts after an update, the
+`HOME` (jq would load `~/.jq`) and ignore `BASH_ENV`. `LD_PRELOAD` in a
+settings file's `env` cannot be shut out from inside a script; there, only
+the guard's question before the settings file is written stands in the way. When the container starts after an update, the
 shipped guard and audit hooks in `~/.claude/settings.json` are put back as
 shipped (your own hooks there stay). Any process in the container can
 send a line that looks like an audit line to the guardian; the guardian

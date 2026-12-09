@@ -1207,7 +1207,7 @@ if [[ "$out" == *"(not from claude-audit) guardian restored"* ]]; then pass "gua
 
 echo "audit: hook registration"
 if [ "$(jq -S .hooks "$ROOT/settings.json")" = "$(jq -S .hooks "$ROOT/managed-settings.json")" ]; then pass "managed-settings.json and settings.json register the same hooks"; else fail "hooks differ between managed-settings.json and settings.json"; fi
-if [ "$(jq -cS 'del(.hooks)' "$ROOT/managed-settings.json")" = '{"env":{"BASH_ENV":"","LD_LIBRARY_PATH":"","LD_PRELOAD":""}}' ]; then pass "managed-settings.json holds the hooks and clears LD_PRELOAD, LD_LIBRARY_PATH, BASH_ENV, nothing else"; else fail "managed-settings.json: $(jq -c 'del(.hooks)' "$ROOT/managed-settings.json")"; fi
+if [ "$(jq -S 'del(.hooks)' "$ROOT/managed-settings.json")" = "{}" ]; then pass "managed-settings.json holds hooks only (no env: it would reach every command Claude runs)"; else fail "managed-settings.json has more than hooks: $(jq -c 'del(.hooks)' "$ROOT/managed-settings.json")"; fi
 for ev in PreToolUse PermissionRequest PermissionDenied PostToolUse PostToolUseFailure UserPromptSubmit SessionStart SessionEnd ConfigChange; do
   if jq -e --arg e "$ev" '[.hooks[$e][] | select((.matcher // "*") == "*") | .hooks[] | .command] | index("/usr/local/bin/claude-audit") != null' "$ROOT/managed-settings.json" >/dev/null; then pass "audit hook on $ev"; else fail "no audit hook on $ev"; fi
 done

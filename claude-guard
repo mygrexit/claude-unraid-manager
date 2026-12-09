@@ -4,9 +4,9 @@
 # MultiEdit and NotebookEdit (only to protect the audit and guard files).
 #
 # A settings file's `env` reaches hooks. Installed, the guard fixes PATH and
-# HOME and ignores BASH_ENV (bash -p); LD_PRELOAD cannot be shut out from
-# inside a script (the library is loaded before it runs), so the managed
-# settings set it empty, and writes to settings files ask.
+# HOME and ignores BASH_ENV (bash -p). LD_PRELOAD cannot be shut out from
+# inside a script (the library is loaded before it runs); writing a settings
+# file asks, which is the only line of defence there.
 #
 # Permission deny rules only match the outermost command Claude writes, so
 # `Bash(mkfs*)` does not stop `host mkfs.ext4 /dev/sdb` or

@@ -54,7 +54,9 @@ ALLOW_POST="$API/containers/$NAME/(start|stop|restart)"
 
 children=()
 startscan=""
+watcher=""
 stop() {
+  [ -z "$watcher" ] || { pkill -P "$watcher" 2>/dev/null; kill "$watcher" 2>/dev/null; }
   kill "${children[@]}" $startscan 2>/dev/null
   wait "${children[@]}" 2>/dev/null
   rm -f "$DIR/docker.sock" "$DIR/scan.sock" "$DIR/audit.sock" "$PIDFILE"
@@ -90,9 +92,16 @@ children+=($!)
 socat -t 5 "UNIX-LISTEN:$DIR/audit.sock,fork,max-children=16,mode=0600,unlink-early" EXEC:/usr/local/bin/guardian-audit &
 children+=($!)
 # Compares the audit and guard files in the containers that use this guardian
-# with the image (guardian-watch).
-GUARDIAN_DOCKER_SOCK="$RAW" /usr/local/bin/guardian-watch &
-children+=($!)
+# with the image (guardian-watch). Not one of the services above: if it
+# stops, it is started again a minute later, and the Docker filter, the scan
+# and the audit log keep running.
+case "${GUARDIAN_WATCH_INTERVAL:-}" in ''|0|*[!0-9]*) restart_after=60 ;; *) restart_after=$GUARDIAN_WATCH_INTERVAL ;; esac
+( while :; do
+    GUARDIAN_DOCKER_SOCK="$RAW" /usr/local/bin/guardian-watch
+    echo "guardian: the file check (guardian-watch) stopped with exit code $?; starting it again in $restart_after s." >&2
+    sleep "$restart_after"
+  done ) &
+watcher=$!
 
 echo $$ > "$PIDFILE"
 echo "guardian: Docker API filtered at $DIR/docker.sock, host scan at $DIR/scan.sock, audit log at $DIR/audit.sock"
