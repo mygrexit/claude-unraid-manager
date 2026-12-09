@@ -143,7 +143,7 @@ That is full access, with `host`; the guardian is then no boundary.
 |-------|---------|----------------|
 | Guardian (`/run/guardian`) | mounted (ro) | List, logs, start/stop/restart of containers, host scan; enforced by the guardian |
 | Raw Docker socket | **not mounted** | Opt-in: add `/var/run/docker.sock` as a Path to get `host` and full container management; root-equivalent, and it bypasses the guardian |
-| `/host/boot` | **read-only** | View Unraid config, plugins, templates. The flash drive is read-only for Claude in the container by the mount, and for `host …` commands because they run with `/boot` remounted read-only in their own mount namespace: an ordinary write fails with "Read-only file system", whatever the command. Host commands still run as root, so one that remounts or re-enters namespaces, or hands the write to a host daemon (cron, `at`, `emcmd`, SMB, the web API) or to another container that already mounts `/boot`, gets around it; the guard asks before the common forms (cron/`at`, `emcmd`, `curl`, `smbclient`), not before `docker exec` into such a container |
+| `/host/boot` | **read-only** | View Unraid config, plugins, templates. The flash drive is read-only for Claude in the container by the mount, and for `host …` commands because they run with `/boot` remounted read-only in their own mount namespace: an ordinary write fails with "Read-only file system", whatever the command. Host commands still run as root, so one that remounts or re-enters namespaces, or hands the write to a host daemon (cron, `at`, `emcmd`, SMB, the web API) or to another container that already mounts `/boot`, gets around it; the guard asks before the common forms (cron/`at`, `emcmd`, `curl`, `smbclient`, writes through `/proc/1/root`, which in a `host` command is the host's own file system), not before `docker exec` into such a container |
 | `/host/boot` (rw) | opt-in | Modify config, install plugins, edit templates; commands that touch the flash drive should ask you first, with a reason (text match, so not every spelling) |
 | `/appdata` | not mounted | Inspect other containers' configs and logs |
 | Any share | not mounted | Add it with *Add another Path* in the template (any container path outside `/root`, read-only unless Claude should change files). Claude knows which shares exist and tells you how to add one when it matters |
@@ -169,7 +169,12 @@ Three independent layers, in order of how much you should rely on them:
 2. **Guard hook** (hard block for a short list) — `claude-guard` is a
    `PreToolUse` hook that inspects the *entire* command string before it runs
    and blocks `mkfs`, `wipefs`, `shred`, writing to a block device (`dd`,
-   `cp`, `tee`, `>` redirection), `sgdisk --zap`, `zpool destroy`/`labelclear`,
+   `cp`, `tee`, `>` redirection), other ways to wipe a disk (`blkdiscard`,
+   `mkswap` on a device, `badblocks -w`, `nvme format`/`sanitize`, `hdparm`
+   secure erase, `sg_format --format`, `sg_sanitize`, `cryptsetup luksFormat`/
+   `luksErase`/`luksKillSlot`), new partition tables (`sgdisk --zap`/`-o`,
+   `parted mklabel`/`rm`, `sfdisk`/`fdisk`/`gdisk` on a device unless only
+   listing), `zpool destroy`/`labelclear`, `zfs destroy -r` on a whole pool,
    and `rm` on `/`, `/mnt/*`, `/mnt/*/appdata`, `/boot`, `/host/boot` or
    `/appdata`. Because it sees the whole string, wrapping the command in
    `host …`, `sh -c '…'` or `docker run … nsenter …`, using absolute paths,
@@ -186,7 +191,12 @@ Three independent layers, in order of how much you should rely on them:
    flash drive while it is mounted read-write (while read-only, the kernel
    refuses writes and the guard has nothing to add), remounts and namespace
    changes, service restarts, cron/`at` entries and `emcmd` made through
-   `host` (all would run outside the read-only view), `docker rm`/`prune`,
+   `host` (all would run outside the read-only view), plugin and package
+   installs (`plugin install`/`remove`/`update`, `installpkg`, …; a plugin
+   runs its scripts as root on the host, so this asks even while the flash
+   drive is read-only), SMART setting changes (`smartctl -s`/`-o`/`-S`/
+   `--set`), writes through `/proc/<pid>/root` (with the host's processes
+   visible, that is the host's own file system), `docker rm`/`prune`,
    `zfs destroy`/`rollback`, and writes to the files behind the audit log
    and the guard (their programs in `/usr/local/bin`, `/etc/claude-code`,
    any `.claude/settings.json` or `settings.local.json`; for these the guard
@@ -345,8 +355,9 @@ What this image does about it:
 - Sessions start in Manual mode, so the command Claude proposes is shown to
   you before it runs. **Reading that prompt is the real control.**
 - The guard's ask tier makes the commands an injection would go for (download
-  and run, send data out, delete, write to the flash drive, switch off the
-  audit log or the guard) prompt you with a reason, even in auto mode.
+  and run, send data out, delete, write to the flash drive, install a plugin,
+  switch off the audit log or the guard) prompt you with a reason, even in
+  auto mode.
 - `logs <container>` reads logs with terminal escape codes stripped (they can
   hide text) and framed as untrusted data; Claude is told to use it and to
   report, not follow, instructions it finds in logs or files.

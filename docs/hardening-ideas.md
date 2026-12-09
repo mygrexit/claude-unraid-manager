@@ -13,8 +13,8 @@ Status as of 2026-12-09.
 - **Host overview without `host`:** the guardian runs one fixed read-only scan (`host-scan.sh`) and
   Claude can only ask for it (`host-status`).
 - **Guard ask tier:** commands a prompt injection would go for (download and run, network tools,
-  privileged containers, deletes, cron/`at`/`emcmd`, flash writes while read-write, changes to the
-  audit log or the guard) always prompt with a reason, in every permission mode.
+  privileged containers, deletes, cron/`at`/`emcmd`, flash writes while read-write, plugin installs,
+  changes to the audit log or the guard) always prompt with a reason, in every permission mode.
 - **Audit log:** one line per tool call, kept by the guardian in its own log and the Unraid syslog;
   hooks in `/etc/claude-code/managed-settings.json`, which no user setting can remove. Only the
   container settings switch it off (Audit Log = false), and each start then logs that it is off.
@@ -22,17 +22,13 @@ Status as of 2026-12-09.
 - **File check in the guardian:** compares the audit and guard files (and what they run) in the
   manager with the image every minute and reports differences. Claude, root in its container, can
   still change them; it can no longer do so unnoticed.
+- **Guard: more ways to wipe a disk:** `blkdiscard`, `mkswap` on a device, `badblocks -w`,
+  `nvme format`/`sanitize`, `hdparm` secure erase, `sg_format --format`, `sg_sanitize`,
+  `cryptsetup luksFormat`/`luksErase`/`luksKillSlot`, new partition tables and `zfs destroy -r` on a
+  pool are blocked. Plugin and package installs, SMART setting changes and writes through
+  `/proc/<pid>/root` always ask.
 
 ## Open
-
-### Guard: more ways to wipe a disk
-
-Not blocked yet: `blkdiscard`, `mkswap`, `badblocks -w`, `nvme format`/`sanitize`,
-`hdparm --security-erase`, `sg_format`, `cryptsetup luksFormat`/`luksErase`, new partition tables
-(`sgdisk -o`, `sfdisk`, `parted mklabel`), `zfs destroy -r` on a pool root; also the
-`/proc/<pid>/root` path into the host's filesystem, `smartctl` state changes, and `plugin install`
-asking always (today only while the flash drive is mounted read-write).
-Before adding them: check with `command -v` on an Unraid host which of these tools exist there.
 
 ### Audit and guard files Claude cannot change
 
