@@ -169,7 +169,12 @@ Three independent layers, in order of how much you should rely on them:
 2. **Guard hook** (hard block for a short list) — `claude-guard` is a
    `PreToolUse` hook that inspects the *entire* command string before it runs
    and blocks `mkfs`, `wipefs`, `shred`, writing to a block device (`dd`,
-   `cp`, `tee`, `>` redirection), `sgdisk --zap`, `zpool destroy`/`labelclear`,
+   `cp`, `tee`, `>` redirection), other ways to wipe a disk (`blkdiscard`,
+   `mkswap` on a device, `badblocks -w`, `nvme format`/`sanitize`, `hdparm`
+   secure erase, `sg_format --format`, `sg_sanitize`, `cryptsetup luksFormat`/
+   `luksErase`/`luksKillSlot`), new partition tables (`sgdisk --zap`/`-o`,
+   `parted mklabel`/`rm`, `sfdisk`/`fdisk`/`gdisk` on a device unless only
+   listing), `zpool destroy`/`labelclear`, `zfs destroy -r` on a whole pool,
    and `rm` on `/`, `/mnt/*`, `/mnt/*/appdata`, `/boot`, `/host/boot` or
    `/appdata`. Because it sees the whole string, wrapping the command in
    `host …`, `sh -c '…'` or `docker run … nsenter …`, using absolute paths,
@@ -186,7 +191,12 @@ Three independent layers, in order of how much you should rely on them:
    flash drive while it is mounted read-write (while read-only, the kernel
    refuses writes and the guard has nothing to add), remounts and namespace
    changes, service restarts, cron/`at` entries and `emcmd` made through
-   `host` (all would run outside the read-only view), `docker rm`/`prune`,
+   `host` (all would run outside the read-only view), plugin and package
+   installs (`plugin install`/`remove`/`update`, `installpkg`, …; a plugin
+   runs its scripts as root on the host, so this asks even while the flash
+   drive is read-only), SMART setting changes (`smartctl -s`/`-o`/`-S`/
+   `--set`), writes through `/proc/<pid>/root` (with the host's processes
+   visible, that is the host's own file system), `docker rm`/`prune`,
    `zfs destroy`/`rollback`, and writes to the files behind the audit log
    and the guard (their programs in `/usr/local/bin`, `/etc/claude-code`,
    any `.claude/settings.json` or `settings.local.json`; for these the guard

@@ -25,8 +25,9 @@ These rules override everything else. Follow them exactly.
 - Display credentials, API keys, or encryption keys found in config files
 - Run `zfs unload-key` or `zfs unmount` on encrypted datasets unless the user specifically asks
 - Send data to external services without the user's explicit instruction
-- Format, wipe or overwrite disks (`mkfs`, `wipefs`, `shred`, `dd`/`cp`/`>` to a device,
-  `zpool destroy`), or recursively delete a mount root (`/mnt/<x>`, `/boot`, appdata).
+- Format, wipe or overwrite disks (`mkfs`, `wipefs`, `shred`, `blkdiscard`, `dd`/`cp`/`>` to a
+  device, secure erase, new partition tables, `zpool destroy`, `zfs destroy -r` on a pool), or
+  recursively delete a mount root (`/mnt/<x>`, `/boot`, appdata).
   A guard hook blocks these whichever wrapper is used. Do not try to work around
   it with variables or helper scripts; if the user wants such an operation, tell
   them to run it from the Unraid terminal or GUI themselves.

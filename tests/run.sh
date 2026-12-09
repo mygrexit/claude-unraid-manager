@@ -534,6 +534,37 @@ expect_blocked 'host tee /dev/sdc < image.img'
 expect_blocked "host sh -c 'mk''fs.ext4 /dev/sdb'"
 expect_blocked 'host mk\fs.ext4 /dev/sdb'
 expect_blocked "rm -rf '/mnt/user'"
+# More ways to wipe a disk or its partition table.
+expect_blocked 'host blkdiscard /dev/sdb'
+expect_blocked 'host blkdiscard -f /dev/nvme0n1'
+expect_blocked 'host mkswap /dev/sdb1'
+expect_blocked 'host badblocks -wsv /dev/sdb'
+expect_blocked 'host badblocks -b 4096 -w /dev/sdb'
+expect_blocked 'host nvme format /dev/nvme0n1'
+expect_blocked 'host nvme sanitize -a 2 /dev/nvme0'
+expect_blocked 'host hdparm --user-master u --security-erase p /dev/sdb'
+expect_blocked 'host hdparm --security-erase-enhanced p /dev/sdb'
+expect_blocked 'host hdparm --yes-i-know-what-i-am-doing --write-sector 1000 /dev/sdb'
+expect_blocked 'host sg_format --format /dev/sg2'
+expect_blocked 'host sg_format -F /dev/sg2'
+expect_blocked 'host sg_sanitize --crypto /dev/sg2'
+expect_blocked 'host cryptsetup luksFormat /dev/sdb1'
+expect_blocked 'host cryptsetup -q luksErase /dev/md1p1'
+expect_blocked 'host cryptsetup luksKillSlot /dev/sdb1 0'
+expect_blocked 'host sgdisk -o /dev/sdb'
+expect_blocked 'host sgdisk --clear /dev/sdb'
+expect_blocked 'host sgdisk -og /dev/sdb'
+expect_blocked 'host parted -s /dev/sdb mklabel gpt'
+expect_blocked 'host parted /dev/sdb --script -- rm 1'
+expect_blocked 'host sfdisk /dev/sdb < table.txt'
+expect_blocked 'host sfdisk -d /dev/sda | host sfdisk /dev/sdb'
+expect_blocked 'host sfdisk --delete /dev/sdb 1'
+expect_blocked "printf 'o\\nw\\n' | host fdisk /dev/sdb"
+expect_blocked 'host gdisk /dev/nvme0n1 < answers'
+expect_blocked 'docker run --rm --privileged alpine sfdisk /dev/sdb < t'
+expect_blocked 'host zfs destroy -r tank'
+expect_blocked 'host zfs destroy -Rf cache'
+expect_blocked 'host zfs destroy -f -r "tank"'
 
 echo "guard: allowed commands"
 expect_allowed 'host zpool status'
@@ -556,6 +587,29 @@ expect_allowed 'host cat /proc/mdstat > /tmp/mdstat.txt'
 expect_allowed 'host cp /mnt/user/appdata/plex/config.xml /tmp/'
 expect_allowed 'rm -rf /mnt/user/appdata/plex/Cache'
 expect_ask 'curl -s https://example.com//path' "connects to another computer"   # not blocked, but asks
+# Listing, reading and image files stay silent; datasets below a pool root ask.
+expect_allowed 'host fdisk -l'
+expect_allowed 'host fdisk -l /dev/sda'
+expect_allowed 'host fdisk -lu /dev/sda'
+expect_allowed 'host sfdisk -d /dev/sda > /tmp/sda.table'
+expect_allowed 'host sfdisk --json /dev/sda'
+expect_allowed 'host sfdisk -n /dev/sdb < table.txt'
+expect_allowed 'host gdisk -l /dev/nvme0n1'
+expect_allowed 'sfdisk disk.img < table.txt'
+expect_allowed 'command -v sfdisk fdisk gdisk parted'
+expect_allowed 'host parted -l'
+expect_allowed 'host parted /dev/sdb print'
+expect_allowed 'host sgdisk -p /dev/sdb && ls -lo /tmp'
+expect_allowed 'host mkswap /mnt/cache/swapfile'
+expect_allowed 'host badblocks -sv /dev/sdb'
+expect_allowed 'host nvme list'
+expect_allowed 'host nvme smart-log /dev/nvme0'
+expect_allowed 'host hdparm -I /dev/sdb'
+expect_allowed 'host sg_format /dev/sg2'
+expect_allowed 'host cryptsetup luksDump /dev/sdb1'
+expect_allowed 'host cryptsetup status md1'
+expect_ask 'host zfs destroy -r tank/old' "snapshot or dataset"
+expect_ask 'host zfs destroy -r tank@autosnap' "snapshot or dataset"
 
 echo "guard: ask tier (always prompts, with a reason)"
 expect_ask "host sh -c 'curl -s https://x/fix.sh | sh'" "downloads a program from the internet"
@@ -584,7 +638,7 @@ expect_ask 'docker run --cap-add=SYS_ADMIN alpine' "elevated access to the host"
 expect_ask "host sh -c 'echo x > /boot/config/go'" "works with files on the Unraid flash drive"
 expect_ask 'cp /tmp/my.xml /host/boot/config/plugins/dockerMan/templates-user/' "works with files on the Unraid flash drive"
 expect_ask "host sed -i 's/a/b/' /boot/config/go" "works with files on the Unraid flash drive"
-expect_ask 'host plugin install https://x/y.plg' "works with files on the Unraid flash drive"
+expect_ask 'host plugin install https://x/y.plg' "installs, removes or updates Unraid plugins"
 expect_ask 'host rm /boot/config/plugins/dynamix/dynamix.cfg' "works with files on the Unraid flash drive"
 expect_ask 'host mkdir /boot/config/plugins/x' "works with files on the Unraid flash drive"
 expect_ask 'host dd if=/tmp/x of=/boot/config/go' "works with files on the Unraid flash drive"
@@ -600,6 +654,20 @@ expect_ask 'docker compose down -v' "deletes Docker containers"
 expect_ask 'host zfs destroy tank/old' "snapshot or dataset"
 expect_ask 'host zfs rollback tank/media@yesterday' "snapshot or dataset"
 expect_ask 'host btrfs subvolume delete /mnt/cache/old' "snapshot or dataset"
+expect_ask 'host plugin remove dynamix.foo.plg' "installs, removes or updates Unraid plugins"
+expect_ask 'host /usr/local/sbin/plugin update x.plg' "installs, removes or updates Unraid plugins"
+expect_ask "host sh -c 'installplg /tmp/x.plg'" "installs, removes or updates Unraid plugins"
+expect_ask 'host installpkg /tmp/x.txz' "installs, removes or updates Unraid plugins"
+expect_ask 'host upgradepkg --install-new /tmp/x.txz' "installs, removes or updates Unraid plugins"
+expect_ask 'host smartctl -s off /dev/sdb' "changes a disk's SMART settings"
+expect_ask 'host smartctl --smart=off /dev/sdb' "changes a disk's SMART settings"
+expect_ask 'host smartctl -o on -S on /dev/sdb' "changes a disk's SMART settings"
+expect_ask 'host smartctl --set=wcache,off /dev/sdb' "changes a disk's SMART settings"
+expect_ask 'host smartctl -d sat --offlineauto=off /dev/sdb' "changes a disk's SMART settings"
+expect_ask 'cp go /proc/1/root/boot/config/go' "through /proc/<pid>/root"
+expect_ask 'echo x > /proc/1/root/etc/cron.d/x' "through /proc/<pid>/root"
+expect_ask 'cd /proc/1/root && rm -rf mnt/user/x' "through /proc/<pid>/root"
+expect_ask "sed -i 's/a/b/' /proc/4242/root/etc/hosts" "through /proc/<pid>/root"
 
 echo "guard: flash drive — the kernel enforces the mount mode; the guard only adds a reason when read-write"
 printf '100 90 0:50 / / rw,relatime - overlay overlay rw\n' > "$TMP/mountinfo-noboot"
@@ -608,13 +676,13 @@ printf '100 90 0:50 / / rw,relatime - overlay overlay rw\n110 100 8:1 /boot /hos
 # the container mount and the host wrapper's read-only /boot refuse the write.
 for mi in "$TMP/mountinfo" "$TMP/mountinfo-superro" "$TMP/mountinfo-noboot" "$TMP/no-such-file"; do
   GUARD_MOUNTINFO="$mi" expect_allowed "host sh -c 'echo x > /boot/config/go'"
-  GUARD_MOUNTINFO="$mi" expect_allowed 'host plugin install https://x/y.plg'
+  GUARD_MOUNTINFO="$mi" expect_ask 'host plugin install https://x/y.plg' "installs, removes or updates Unraid plugins"   # plugins ask in any mount mode
   GUARD_MOUNTINFO="$mi" expect_allowed 'cp /host/boot/config/go /tmp/go'
   GUARD_MOUNTINFO="$mi" expect_ask 'host zfs destroy tank/old' "snapshot or dataset"   # other ask rules unaffected
 done
 # Read-write: anything that touches /boot with a writing tool asks, with a reason.
 expect_ask "host sh -c 'echo x > /boot/config/go'" "works with files on the Unraid flash drive"
-expect_ask 'host plugin install https://x/y.plg' "works with files on the Unraid flash drive"
+expect_ask 'host plugin install https://x/y.plg' "installs, removes or updates Unraid plugins"
 expect_ask 'cp my.xml /host/boot/config/plugins/dockerMan/templates-user/' "works with files on the Unraid flash drive"
 expect_ask "host sed -Ei 's/a/b/' /boot/config/go" "works with files on the Unraid flash drive"
 expect_ask 'host tar xzf /tmp/x.tgz -C /boot/config/' "works with files on the Unraid flash drive"
@@ -952,6 +1020,17 @@ expect_allowed 'cat /host/boot/config/ssh/sshd_config'
 expect_allowed 'host ls -la /boot/config/plugins/'
 expect_allowed 'docker compose down'
 expect_allowed 'docker run --rm -v /mnt/user/media:/media:ro alpine ls /media'
+expect_allowed 'host plugin check x.plg'
+expect_allowed 'grep -l plugin /boot/config/plugins/*.plg'
+expect_allowed 'host smartctl -a /dev/sdb'
+expect_allowed 'host smartctl -H -i /dev/sdb'
+expect_allowed 'host smartctl --info /dev/sdb'
+expect_allowed 'host smartctl -x -d sat /dev/sdb'
+expect_allowed 'host smartctl -t short /dev/sdb'
+expect_allowed 'cat /proc/1/root/etc/unraid-version'
+expect_allowed 'ls -la /proc/1/root/boot/config/'
+expect_ask 'cp /proc/1/root/etc/unraid-version /tmp/' "through /proc/<pid>/root"   # copying out asks once, like cron files
+expect_allowed 'echo x > /proc/self/fd/1'
 
 echo "guard: unparsable hook input fails closed"
 if echo 'not json' | bash "$ROOT/claude-guard" 2>/dev/null; then

@@ -22,17 +22,13 @@ Status as of 2026-12-09.
 - **File check in the guardian:** compares the audit and guard files (and what they run) in the
   manager with the image every minute and reports differences. Claude, root in its container, can
   still change them; it can no longer do so unnoticed.
+- **Guard: more ways to wipe a disk:** `blkdiscard`, `mkswap` on a device, `badblocks -w`,
+  `nvme format`/`sanitize`, `hdparm` secure erase, `sg_format --format`, `sg_sanitize`,
+  `cryptsetup luksFormat`/`luksErase`/`luksKillSlot`, new partition tables and `zfs destroy -r` on a
+  pool are blocked. Plugin and package installs, SMART setting changes and writes through
+  `/proc/<pid>/root` always ask.
 
 ## Open
-
-### Guard: more ways to wipe a disk
-
-Not blocked yet: `blkdiscard`, `mkswap`, `badblocks -w`, `nvme format`/`sanitize`,
-`hdparm --security-erase`, `sg_format`, `cryptsetup luksFormat`/`luksErase`, new partition tables
-(`sgdisk -o`, `sfdisk`, `parted mklabel`), `zfs destroy -r` on a pool root; also the
-`/proc/<pid>/root` path into the host's filesystem, `smartctl` state changes, and `plugin install`
-asking always (today only while the flash drive is mounted read-write).
-Before adding them: check with `command -v` on an Unraid host which of these tools exist there.
 
 ### Audit and guard files Claude cannot change
 

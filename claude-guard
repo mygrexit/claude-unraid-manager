@@ -115,25 +115,49 @@ rules=(
   "shred|${B}shred${T}"
   "dd writing to a block device|${B}dd[[:space:]]+${ARGS}of=${Q}${BLOCKDEV}"
   "writing to a block device|(>>?[[:space:]]*${Q}${BLOCKDEV}|${B}(cp|tee|mv|install)[[:space:]]+${ARGS}${Q}${BLOCKDEV})"
-  "sgdisk --zap|${B}sgdisk(.*[[:space:]])(--zap(-all)?|-[[:alpha:]]*[zZ])${T}"
+  "sgdisk --zap or a new partition table|${B}sgdisk([^;&|]*[[:space:]])(--zap(-all)?|--clear|-[[:alpha:]]*[zZo][[:alpha:]]*)${T}"
+  "parted mklabel or rm (a new partition table, or a partition removed)|${B}parted[[:space:]]+[^;&|]*[[:space:]](mklabel|mktable|rm)${T}"
   "zpool destroy/labelclear|${B}zpool[[:space:]]+(destroy|labelclear)${T}"
+  "zfs destroy -r on a whole pool|${B}zfs[[:space:]]+destroy[[:space:]]+(-[[:alpha:]]+[[:space:]]+)*-[[:alpha:]]*[rR][[:alpha:]]*[[:space:]]+(-[[:alpha:]]+[[:space:]]+)*${Q}[[:alnum:]_.:-]+${Q}${T}"
+  "blkdiscard|${B}blkdiscard${T}"
+  "mkswap on a block device|${B}mkswap[[:space:]]+${ARGS}${Q}${BLOCKDEV}"
+  "badblocks -w|${B}badblocks[[:space:]]+([^;&|]*[[:space:]])?-[[:alpha:]]*w"
+  "nvme format/sanitize|${B}nvme[[:space:]]+(format|sanitize|delete-ns)${T}"
+  "hdparm erase or low-level write|${B}hdparm[[:space:]]+[^;&|]*--(security-erase(-enhanced)?|security-set-pass|trim-sector-ranges(-stdin)?|write-sector|make-bad-sector|fwdownload[[:alnum:]-]*)${T}"
+  "sg_format --format/sg_sanitize|(${B}sg_format[[:space:]]+([^;&|]*[[:space:]])?(--format|-[[:alpha:]]*F)|${B}sg_sanitize${T})"
+  "cryptsetup erasing a LUKS header or key|${B}cryptsetup[[:space:]]+([^;&|]*[[:space:]])?(luksFormat|luksErase|erase|luksKillSlot|luksRemoveKey)${T}"
   "rm on a mount root|${B}rm[[:space:]]+${ARGS}${Q}(${ROOTS}|${DOTDOT})${T}"
 )
+# Partition table editors: sfdisk, fdisk and gdisk on a block device are
+# blocked unless the command has one of their listing options (-l, -x, -d,
+# -J, -s, -g, -V, -F, -T, -h, -n and the long forms). Without a device
+# (`fdisk -l`, `command -v sfdisk`) or on an image file they stay silent.
+PT_EDIT="${B}(sfdisk|fdisk|gdisk)${T}[^;&|]*"
+PT_LIST="[[:space:]](-[[:alpha:]]*[lxdJsgVFThn][[:alpha:]]*|--(list|list-details|list-free|list-types|dump|json|show-size|show-geometry|verify|no-act|help|version))(=|[[:space:]]|$)"
+
+block() {
+  audit blocked "$1"
+  {
+    echo "claude-guard blocked this command: $1."
+    echo "This class of command is never run from this container, even when asked."
+    echo "If the user really wants it, they should run it themselves from the Unraid terminal."
+    echo "The guard is registered in /etc/claude-code/managed-settings.json (hooks.PreToolUse)."
+  } >&2
+  exit 2
+}
 
 for rule in "${rules[@]}"; do
   label=${rule%%|*}
   regex=${rule#*|}
   if printf '%s\n' "$norm" | grep -Eq -- "$regex"; then
-    audit blocked "$label"
-    {
-      echo "claude-guard blocked this command: $label."
-      echo "This class of command is never run from this container, even when asked."
-      echo "If the user really wants it, they should run it themselves from the Unraid terminal."
-      echo "The guard is registered in /etc/claude-code/managed-settings.json (hooks.PreToolUse)."
-    } >&2
-    exit 2
+    block "$label"
   fi
 done
+
+while IFS= read -r seg; do
+  printf '%s\n' "$seg" | grep -Eq -- "${Q}${BLOCKDEV}" || continue
+  printf '%s\n' "$seg" | grep -Eq -- "$PT_LIST" || block "a partition table editor (sfdisk, fdisk, gdisk) that is not only listing"
+done < <(printf '%s\n' "$norm" | grep -Eo -- "$PT_EDIT")
 
 # ── Ask tier ─────────────────────────────────────────────────────────────────
 # Legitimate sometimes, but exactly what an injected instruction would ask
@@ -183,7 +207,12 @@ DOCKER_HOSTY="(--privileged|--pid[= ]host|--net(work)?[= ]host|--ipc[= ]host|--u
 # look like. This rule only adds a reason to the prompt when the mount is
 # read-write; a false positive there costs one extra prompt. A command that
 # starts a container binding /boot is covered by the host-level-access rule.
-FLASH_TOUCH="(>>?[[:space:]]*${Q}${FLASH}|${B}${WRITE_VERBS}[[:space:]]+[^;&|]*${Q}${FLASH}|${B}plugin[[:space:]]+(install|remove|update)${T})"
+FLASH_TOUCH="(>>?[[:space:]]*${Q}${FLASH}|${B}${WRITE_VERBS}[[:space:]]+[^;&|]*${Q}${FLASH})"
+# Another process's root directory: with the host's processes visible
+# (full access), /proc/1/root is the host's own file system, flash drive
+# included, past the read-only view `host` sets up. Reading stays silent;
+# copying a file out asks once (the path is not told apart from the target).
+PROC_ROOT="/proc/[0-9]+/root(/|${T})"
 ask_rules=(
   "downloads a program from the internet and runs it right away, unseen. Approve only if you know and trust the source|((curl|wget)[^|;&]*\|[[:space:]]*(sudo[[:space:]]+)?${SH}${T}|${SH}[[:space:]]+-c[[:space:]]+${Q}\\\$\((curl|wget)|<\((curl|wget))"
   "runs code hidden in encoded form, so nobody can read what it does first. Deny it unless you know exactly where it came from|base64[[:space:]]+(-d|--decode)[^|;&]*\|[[:space:]]*(sudo[[:space:]]+)?${SH}${T}"
@@ -193,6 +222,9 @@ ask_rules=(
   "deletes or rolls back a ZFS/btrfs snapshot or dataset. The data in it, or everything newer than the snapshot, is lost|(${B}zfs[[:space:]]+(destroy|rollback)${T}|${B}btrfs[[:space:]]+subvolume[[:space:]]+delete${T})"
   "changes mounts or namespaces. This can lift protections set up for this container, such as a read-only flash drive|${INVOKE}(mount|umount|nsenter|unshare|chroot)${T}"
   "controls an Unraid service from here. A service started this way can keep this container's restrictions, such as a read-only flash drive; better use the Unraid GUI|${INVOKE}(etc/rc\.d/rc\.[^[:space:]]+|service|systemctl|rc\.[[:alnum:].-]+)${T}"
+  "installs, removes or updates Unraid plugins or packages on the host. A plugin runs its own scripts as root on the host, outside this container's protections; check where it comes from|${INVOKE}(plugin[[:space:]]+(install|remove|update)|installplg|installpkg|upgradepkg|removepkg)${T}"
+  "changes a disk's SMART settings (SMART on or off, automatic offline tests, attribute autosave, or drive settings such as standby, write cache or APM). Reading with -a, -H, -i or -x stays silent|${B}smartctl[[:space:]]+([^;&|]*[[:space:]])?(-[[:alpha:]]*[sSo]([[:space:]]|=|$)|--(smart|offlineauto|saveauto|set)(=|[[:space:]]))"
+  "writes into another process's file system through /proc/<pid>/root. With the host's processes visible that is the host itself, flash drive included, past this container's protections|(>>?[[:space:]]*|${B}${WRITE_VERBS}[[:space:]]+[^;&|]*)${Q}${PROC_ROOT}"
   "hands work to a host service that runs it outside this container (cron, at, or emcmd for the Unraid web interface). That work is not bound by this container's protections, such as a read-only flash drive|(${INVOKE}(crontab([[:space:]]+-u[[:space:]]+[^-[:space:]][^[:space:]]*)?([[:space:]]+(-[^lu[:space:]]|-l[^[:space:]]|[^-[:space:]]|-${T})|[[:space:]]*([;&|<>)\"']|$))|at[[:space:]]+(-|now|noon|midnight|teatime|tomorrow|next|[0-9]{1,2}(:[0-9]{2}|[[:space:]]*[ap]m))|batch([[:space:]]+-|[[:space:]]*([;&|<>)\"']|$))|emcmd${T})|(>>?[[:space:]]*|${B}${WRITE_VERBS}[[:space:]]+[^;&|]*)${Q}/(etc/cron|var/spool/cron))"
 )
 
