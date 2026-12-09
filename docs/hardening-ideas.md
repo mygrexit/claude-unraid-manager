@@ -13,8 +13,8 @@ Status as of 2026-12-09.
 - **Host overview without `host`:** the guardian runs one fixed read-only scan (`host-scan.sh`) and
   Claude can only ask for it (`host-status`).
 - **Guard ask tier:** commands a prompt injection would go for (download and run, network tools,
-  privileged containers, deletes, cron/`at`/`emcmd`, flash writes while read-write, changes to the
-  audit log or the guard) always prompt with a reason, in every permission mode.
+  privileged containers, deletes, cron/`at`/`emcmd`, flash writes while read-write, plugin installs,
+  changes to the audit log or the guard) always prompt with a reason, in every permission mode.
 - **Audit log:** one line per tool call, kept by the guardian in its own log and the Unraid syslog;
   hooks in `/etc/claude-code/managed-settings.json`, which no user setting can remove. Only the
   container settings switch it off (Audit Log = false), and each start then logs that it is off.

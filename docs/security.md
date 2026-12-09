@@ -143,7 +143,7 @@ That is full access, with `host`; the guardian is then no boundary.
 |-------|---------|----------------|
 | Guardian (`/run/guardian`) | mounted (ro) | List, logs, start/stop/restart of containers, host scan; enforced by the guardian |
 | Raw Docker socket | **not mounted** | Opt-in: add `/var/run/docker.sock` as a Path to get `host` and full container management; root-equivalent, and it bypasses the guardian |
-| `/host/boot` | **read-only** | View Unraid config, plugins, templates. The flash drive is read-only for Claude in the container by the mount, and for `host …` commands because they run with `/boot` remounted read-only in their own mount namespace: an ordinary write fails with "Read-only file system", whatever the command. Host commands still run as root, so one that remounts or re-enters namespaces, or hands the write to a host daemon (cron, `at`, `emcmd`, SMB, the web API) or to another container that already mounts `/boot`, gets around it; the guard asks before the common forms (cron/`at`, `emcmd`, `curl`, `smbclient`), not before `docker exec` into such a container |
+| `/host/boot` | **read-only** | View Unraid config, plugins, templates. The flash drive is read-only for Claude in the container by the mount, and for `host …` commands because they run with `/boot` remounted read-only in their own mount namespace: an ordinary write fails with "Read-only file system", whatever the command. Host commands still run as root, so one that remounts or re-enters namespaces, or hands the write to a host daemon (cron, `at`, `emcmd`, SMB, the web API) or to another container that already mounts `/boot`, gets around it; the guard asks before the common forms (cron/`at`, `emcmd`, `curl`, `smbclient`, writes through `/proc/1/root`, which in a `host` command is the host's own file system), not before `docker exec` into such a container |
 | `/host/boot` (rw) | opt-in | Modify config, install plugins, edit templates; commands that touch the flash drive should ask you first, with a reason (text match, so not every spelling) |
 | `/appdata` | not mounted | Inspect other containers' configs and logs |
 | Any share | not mounted | Add it with *Add another Path* in the template (any container path outside `/root`, read-only unless Claude should change files). Claude knows which shares exist and tells you how to add one when it matters |
@@ -355,8 +355,9 @@ What this image does about it:
 - Sessions start in Manual mode, so the command Claude proposes is shown to
   you before it runs. **Reading that prompt is the real control.**
 - The guard's ask tier makes the commands an injection would go for (download
-  and run, send data out, delete, write to the flash drive, switch off the
-  audit log or the guard) prompt you with a reason, even in auto mode.
+  and run, send data out, delete, write to the flash drive, install a plugin,
+  switch off the audit log or the guard) prompt you with a reason, even in
+  auto mode.
 - `logs <container>` reads logs with terminal escape codes stripped (they can
   hide text) and framed as untrusted data; Claude is told to use it and to
   report, not follow, instructions it finds in logs or files.
