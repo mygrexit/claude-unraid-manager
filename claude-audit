@@ -43,8 +43,14 @@
 # (also when the hook input was unreadable). PreToolUse registers it with
 # onFailure "block": no record, no tool call.
 #
+# Switched off (template setting Audit Log = false): the entrypoint creates
+# /etc/claude-code/audit-off at start, and this hook then writes nothing,
+# for the guard's decisions neither. The file is in the path the guard asks
+# about, and every start with the switch off logs that it is off.
+#
 # Tests: CLAUDE_AUDIT_SINK replaces the Docker log, CLAUDE_AUDIT_SOCK the
-# guardian's socket, CLAUDE_AUDIT_STATE the state directory. Installed (the image) both are fixed, and so is PATH:
+# guardian's socket, CLAUDE_AUDIT_STATE the state directory, CLAUDE_AUDIT_OFF
+# the switch file. Installed (the image) both are fixed, and so is PATH:
 # Claude Code passes the `env` of every settings file to hooks, and a line in
 # a project's settings must not be able to send the log elsewhere.
 set -uo pipefail
@@ -60,12 +66,18 @@ if [ "$(readlink -f "$0")" = /usr/local/bin/claude-audit ]; then
   SINK=/proc/1/fd/1
   SOCK=/run/guardian/audit.sock
   STATE=/dev/shm/claude-audit
+  OFF=/etc/claude-code/audit-off
   PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
   unset LD_PRELOAD LD_LIBRARY_PATH
 else
   SINK="${CLAUDE_AUDIT_SINK:-/proc/1/fd/1}"
   SOCK="${CLAUDE_AUDIT_SOCK:-/run/guardian/audit.sock}"
   STATE="${CLAUDE_AUDIT_STATE:-/dev/shm/claude-audit-$(id -u)}"
+  OFF="${CLAUDE_AUDIT_OFF:-/etc/claude-code/audit-off}"
+fi
+if [ -e "$OFF" ]; then
+  cat > /dev/null
+  exit 0
 fi
 # Remote Control is connected while Claude Code sets this (v2.1.199+).
 RC=${CLAUDE_CODE_BRIDGE_SESSION_ID:+1}

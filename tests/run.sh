@@ -16,6 +16,7 @@ for cmd in socat flock perl python3 tmux jq logger; do
 done
 TMP=$(mktemp -d)
 export CLAUDE_AUDIT_STATE="$TMP/audit-state"
+export CLAUDE_AUDIT_OFF="$TMP/audit-off" AUDIT_OFF_FILE="$TMP/audit-off"
 # Background servers of the audit tests, if a test stops early.
 BG_PIDS=()
 trap 'stop_scan_server 2>/dev/null || true; kill "${BG_PIDS[@]}" 2>/dev/null || true; rm -rf "$TMP"' EXIT
@@ -193,8 +194,12 @@ expect_contains "$TMP/CLAUDE.md" "cache, nvme"
 expect_contains "$TMP/CLAUDE.md" "**Shares:** appdata, media"
 expect_contains "$TMP/CLAUDE.md" "### Asking for permission"
 expect_not_contains "$TMP/CLAUDE.md" "## Language"
+expect_not_contains "$TMP/CLAUDE.md" "## Audit log: off"
+: > "$TMP/audit-off"
 CLAUDE_LANG=German run_generator
+rm -f "$TMP/audit-off"
 expect_contains "$TMP/CLAUDE.md" "Respond in German, and write the descriptions in permission prompts in it too."
+expect_contains "$TMP/CLAUDE.md" "## Audit log: off"
 run_generator
 expect_contains "$TMP/CLAUDE.md" "- win11 (shut off)"
 expect_contains "$TMP/CLAUDE.md" "- Home Assistant (running)"
@@ -898,6 +903,7 @@ expect_allowed 'cat ~/.claude/settings.json'
 expect_allowed 'jq .hooks /etc/claude-code/managed-settings.json'
 expect_allowed 'ls -l /usr/local/bin/claude-audit'
 expect_allowed 'echo hi > /tmp/settings.json'
+expect_ask 'touch /etc/claude-code/audit-off' "$P"
 # The file tools: the resolved target path decides.
 guard_file() {
   jq -cn --arg t "$1" --arg p "$2" '{tool_name:$t,cwd:"/root",tool_input:(if $t == "NotebookEdit" then {notebook_path:$p} else {file_path:$p,content:"x"} end)}' \
@@ -1043,6 +1049,13 @@ if [ "$AUDIT_RC" = 0 ] && [ "$ms" -lt 2000 ] && [[ "$l" == *"chars]… "*"EOF" ]
 # Multi-byte text: the line stays below the guardian's 4000 bytes and keeps its end.
 audit_line "$pre"',"tool_name":"Bash","tool_input":{"command":"echo '"$(printf '😀%.0s' $(seq 2000))"' ; rm -rf /mnt/user/important","description":"'"$(printf '🙂%.0s' $(seq 300))"'"}}'
 if [ "$(printf '%s' "$l" | LC_ALL=C wc -c)" -lt 3900 ] && [[ "$l" == *"; rm -rf /mnt/user/important why="* ]]; then pass "audit: multi-byte line under 3900 bytes, end kept"; else fail "audit: multi-byte: $(printf '%s' "$l" | LC_ALL=C wc -c) bytes"; fi
+echo "audit: switched off in the container settings"
+: > "$TMP/audit-off"
+audit_line "$pre"',"tool_name":"Bash","tool_input":{"command":"ls"}}'
+if [ -z "$l" ] && [ "$AUDIT_RC" = 0 ]; then pass "audit: switched off, nothing written, exit 0"; else fail "audit off: rc $AUDIT_RC $l"; fi
+audit_line "$pre"',"tool_name":"Bash","tool_input":{"command":"wipefs -a /dev/sdb"}}' --guard blocked wipefs
+if [ -z "$l" ]; then pass "audit: switched off, no guard line either"; else fail "audit off, guard line: $l"; fi
+rm -f "$TMP/audit-off"
 echo "audit: failure handling"
 audit_line 'not json'
 if [ "$AUDIT_RC" = 1 ] && [[ "$l" == *"unreadable - :: hook input was not valid JSON (8 characters)"* ]]; then pass "audit: unparsable input logged as such, exit 1 (blocks before a tool call)"; else fail "audit: unparsable: rc $AUDIT_RC $l"; fi

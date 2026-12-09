@@ -29,6 +29,17 @@ MARKER_CUSTOM="## Custom"
 # ── Write the base rules ────────────────────────────────────────────────────
 cp "$BASE" "$DEST"
 
+# ── Audit log switched off in the container settings ─────────────────────────
+if [ -e "${AUDIT_OFF_FILE:-/etc/claude-code/audit-off}" ]; then
+  cat >> "$DEST" <<'EOF'
+
+## Audit log: off
+
+The user switched the audit log off in the container settings (Audit Log = false). Your tool calls are not logged now. If the user wants it back: Docker tab → claude-unraid-manager → Edit → Audit Log: true → Apply.
+
+EOF
+fi
+
 # ── Language setting ─────────────────────────────────────────────────────────
 if [ -n "${CLAUDE_LANG:-}" ]; then
   cat >> "$DEST" <<EOF

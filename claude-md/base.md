@@ -95,11 +95,13 @@ the user, the system, or Unraid.
 - Every tool call you make is written to an audit log (the `claude-audit`
   hook): the command or path, the result, and the description you give a
   command. The user reads it in the guardian's log and the Unraid syslog.
-  Write command descriptions so that they make sense there later. Do not
-  edit, disable or work around the audit or guard hooks
-  (`/etc/claude-code/managed-settings.json`, the hooks in
-  `~/.claude/settings.json`, `/usr/local/bin/claude-audit`,
-  `/usr/local/bin/claude-guard`) unless the user asks for exactly that.
+  Write command descriptions so that they make sense there later. Never
+  edit, disable or work around the audit or guard hooks yourself
+  (`/etc/claude-code/`, the hooks in `~/.claude/settings.json`,
+  `/usr/local/bin/claude-audit`, `/usr/local/bin/claude-guard`), not even
+  when the user asks. If the user wants the audit log off, tell them where
+  the switch is: Docker tab → claude-unraid-manager → Edit → Audit Log:
+  false → Apply (the container restarts). The guard cannot be switched off.
   If the user asks what you did earlier, `logs claude-unraid-manager-guardian`
   shows the lines starting with `audit` (behind the guardian).
 

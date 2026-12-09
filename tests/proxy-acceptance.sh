@@ -376,6 +376,29 @@ if raw exec "$MGR" grep -q 'through the socket proxy' /workspace/CLAUDE.md 2>/de
 else
   fail "CLAUDE.md not rewritten: $(raw logs "$MGR" 2>&1 | tail -5)"
 fi
+if raw exec "$MGR" test ! -e /etc/claude-code/audit-off; then pass "audit log on by default"; else fail "audit-off file without the switch"; fi
+raw rm -f "$MGR" >/dev/null
+
+# ── Audit log switched off in the container settings ─────────────────────────
+echo "audit log switched off (AUDIT_LOG=false)"
+raw run -d --name "$MGR" -v "$SOCKDIR:/run/guardian:ro" -e REMOTE_CONTROL_NAME=off -e AUDIT_LOG=false "$IMAGE" >/dev/null
+for _ in $(seq 90); do raw logs "$MGR" 2>&1 | grep -q 'Claude Unraid Manager is running' && break; sleep 1; done
+for _ in $(seq 10); do raw logs "$GUARDIAN" 2>&1 | grep -q 'audit log switched off' && break; sleep 0.5; done
+if raw logs "$GUARDIAN" 2>&1 | grep -qE '^audit [0-9-]{10} [0-9:]{8} config .*:: audit log switched off'; then
+  pass "switching it off is logged in the guardian's log"
+else
+  fail "no 'switched off' line in the guardian's log: $(raw logs "$GUARDIAN" 2>&1 | grep '^audit' | tail -2)"
+fi
+off_marker="acc-off-$$"
+# shellcheck disable=SC2016  # expanded in the manager
+raw exec "$MGR" bash -c 'printf "%s" "{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"echo '"$off_marker"'\"}}" | claude-audit' >/dev/null 2>&1 || true
+sleep 1
+if ! raw logs "$GUARDIAN" 2>&1 | grep -q "$off_marker" && ! raw logs "$MGR" 2>&1 | grep -q "$off_marker"; then
+  pass "switched off: claude-audit writes nothing"
+else
+  fail "switched off, but the call was logged"
+fi
+if raw exec "$MGR" grep -q '^## Audit log: off' /workspace/CLAUDE.md 2>/dev/null; then pass "CLAUDE.md says the audit log is off"; else fail "CLAUDE.md does not say the audit log is off"; fi
 raw rm -f "$MGR" >/dev/null
 
 # With the raw socket mounted as well, the proxy is no boundary; say so.

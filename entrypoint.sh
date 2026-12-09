@@ -96,6 +96,21 @@ if [ "$DOCKER_MODE" = full ]; then
   fi
 fi
 
+# ── Audit log switch (template: Audit Log) ───────────────────────────────────
+# On unless set to false. Off: claude-audit writes nothing while
+# /etc/claude-code/audit-off exists. Each start with the switch off says so in
+# the audit log first (guardian log and syslog, when the guardian is up), so a
+# gap in the log has a visible reason. On: a leftover switch file goes.
+case "${AUDIT_LOG:-true}" in
+  false|False|FALSE|no|off|0)
+    printf '%s' '{"hook_event_name":"ConfigChange","source":"container_settings","file_path":"audit log switched off (Audit Log = false in the container settings); tool calls are not logged until it is set to true"}' \
+      | claude-audit >/dev/null 2>&1 || true
+    : > /etc/claude-code/audit-off
+    echo "Audit log: off (Audit Log = false in the container settings)." ;;
+  *)
+    rm -f /etc/claude-code/audit-off ;;
+esac
+
 # ── Generate / refresh CLAUDE.md ─────────────────────────────────────────────
 /usr/local/bin/generate-claude-md.sh
 

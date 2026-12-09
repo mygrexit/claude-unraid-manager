@@ -270,6 +270,13 @@ argument) ends up in the log. The syslog is part of Unraid's diagnostics
 zip; check it before you post one. Long commands keep their first 525 and last
 175 characters, with the number of characters left out in between.
 
+Switching it off: container settings → **Audit Log** → `false` → Apply. The
+hooks stay registered but write nothing while `/etc/claude-code/audit-off`
+exists, which the container creates at start. Every start with the switch
+off first logs `config … :: audit log switched off`, so a gap in the log has
+a visible reason. Claude is told never to switch it off itself, and the guard
+asks before anything creates that file. The guard itself has no switch.
+
 What it does not do: it records, it does not prevent. Claude runs as root in
 its container and could switch future lines off, by editing the hooks or the
 managed settings file. The guard asks you before any write to those files,
