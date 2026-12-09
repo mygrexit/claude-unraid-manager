@@ -10,14 +10,16 @@ export HOST_HELPER_IMAGE="${HOST_HELPER_IMAGE:-alpine:3.21}"
 [ -f /root/.tmux.conf ] || cp /usr/local/share/claude-unraid-manager/tmux.conf /root/.tmux.conf
 
 # Seed default settings (manual permission mode, read-only allow list, deny
-# list, guard hook). First run: copy. Later runs: keep the user's file; when
-# the shipped settings gained keys since the install was last brought up to
-# date (version stamp), merge them underneath the user's keys once. A key the
-# user removes afterwards stays removed.
+# list, guard and audit hooks). First run: copy. Later runs: keep the user's
+# file; when the shipped settings gained keys since the install was last
+# brought up to date (version stamp), merge them underneath the user's keys
+# once. A key the user removes afterwards stays removed. The hooks are also
+# in /etc/claude-code/managed-settings.json (image), which no user setting
+# can remove.
 SETTINGS_DEFAULT=/usr/local/share/claude-unraid-manager/settings.json
 SETTINGS=/root/.claude/settings.json
 SETTINGS_STAMP=/root/.claude/.claude-unraid-manager-settings-version
-SETTINGS_VERSION=3   # bump whenever settings.json gains keys existing installs should receive (next: 5; test images used 4)
+SETTINGS_VERSION=6   # bump whenever settings.json gains keys existing installs should receive (next: 7; test images used 4 and 5)
 mkdir -p /root/.claude
 stamp=$(cat "$SETTINGS_STAMP" 2>/dev/null || true)
 case "$stamp" in ''|*[!0-9]*) stamp=0 ;; esac
@@ -29,7 +31,7 @@ elif [ "$stamp" -lt "$SETTINGS_VERSION" ]; then
     cp "$SETTINGS" "$SETTINGS.bak"
     mv "$SETTINGS.merged" "$SETTINGS"
     echo "$SETTINGS_VERSION" > "$SETTINGS_STAMP"
-    echo "settings.json: merged in the shipped defaults (guard hook, permission mode, deny list) underneath your settings (backup: settings.json.bak)."
+    echo "settings.json: merged in the shipped defaults (guard and audit hooks, permission mode, deny list) underneath your settings (backup: settings.json.bak)."
     missing=$(claude-settings-merge --missing-allow "$SETTINGS_DEFAULT" "$SETTINGS" 2>/dev/null | tr '\n' ' ')
     [ -z "$missing" ] || echo "settings.json: your allow list was left as is; shipped read-only entries it does not have: $missing"
   else
@@ -94,6 +96,25 @@ if [ "$DOCKER_MODE" = full ]; then
   fi
 fi
 
+# ── Audit log switch (template: Audit Log) ───────────────────────────────────
+# On unless set to false. claude-audit reads the switch from this process's
+# environment (/proc/1/environ via tini), which only the container settings
+# set. Every start says in the audit log whether it is on or off (guardian log
+# and syslog, when the guardian is up), and a stop says so too, so a gap in
+# the log has a visible reason.
+audit_notice() {
+  jq -cn --arg t "$1" '{hook_event_name: "ConfigChange", source: "container", file_path: $t}' \
+    | claude-audit --notice >/dev/null 2>&1 || true
+}
+case "${AUDIT_LOG:-true}" in
+  false|False|FALSE|no|off|0)
+    audit_notice "audit log switched off (Audit Log = false in the container settings); tool calls are not logged until it is set to true"
+    echo "Audit log: off (Audit Log = false in the container settings)." ;;
+  *)
+    audit_notice "audit log on (container start)"
+    echo "Audit log: on." ;;
+esac
+
 # ── Generate / refresh CLAUDE.md ─────────────────────────────────────────────
 /usr/local/bin/generate-claude-md.sh
 
@@ -157,6 +178,7 @@ fi
 # Keep the container alive without burning CPU. On stop, end the tmux server
 # first so Claude shuts down cleanly instead of being killed with the container.
 shutdown() {
+  audit_notice "container stopping"
   tmux kill-server 2>/dev/null || true
   exit 0
 }

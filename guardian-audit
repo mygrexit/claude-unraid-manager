@@ -1,0 +1,120 @@
+#!/bin/bash
+# guardian-audit — the guardian's audit service, one run per connection to
+# audit.sock (started by socat in `guardian`; stdin is the connection).
+#
+# claude-unraid-manager's claude-audit hook sends one line per Claude Code
+# tool call. This copy is the one Claude cannot erase: it goes to the
+# guardian's own Docker log (stderr; Docker tab → guardian → Logs) and to the
+# Unraid syslog (Tools → System Log), neither of which the manager can write
+# to except through this socket.
+#
+# Anything can connect and send text, so the line is treated as untrusted:
+#   - one line, at most 4000 bytes, read within 2 seconds
+#   - control characters, line separators and bidirectional overrides are
+#     removed (no forged second line, nothing hidden from a terminal)
+#   - a budget across all connections, in lines and in bytes: on average
+#     AUDIT_RATE lines (5) and AUDIT_BYTE_RATE bytes (2000) a second, with
+#     bursts of up to AUDIT_BURST (12) seconds' worth. Claude's own calls stay
+#     far below it; a flood is cut to about 7 MB an hour, so earlier lines
+#     stay in the guardian's log for hours rather than minutes. What is
+#     dropped is counted and reported with the next line that gets through
+#   - the guardian stamps its own time on the Docker log line
+# Nothing is sent back.
+#
+# The syslog line is written with the guardian's own `logger` (so it does not
+# depend on the host having one) to the host's /dev/log, reached through
+# /proc/1/root as the guardian shares the host's PIDs; tag claude-audit. If
+# that fails, the guardian's log says so once.
+#
+# AUDIT_STATE, AUDIT_SYSLOG_SOCKET (empty: off) and the AUDIT_* rates are
+# for tests; the manager cannot set the guardian's environment.
+# GUARDIAN_AUDIT_UNLIMITED=1: a line from the guardian itself (guardian-watch),
+# not from the socket; it skips the rate limit, which a flood could have used
+# up, and is marked "guardian" (a socket line that says so is marked as not
+# from claude-audit).
+set -uo pipefail
+
+# A path on the host, through /proc/1/root. An absolute symlink there (on
+# systemd hosts /dev/log points into /run/systemd) would otherwise resolve in
+# this container's file system, so links are followed by hand.
+host_path() {
+  local p=$1 t _
+  for _ in 1 2 3 4 5; do
+    t=$(readlink "/proc/1/root$p" 2>/dev/null) || break
+    case "$t" in /*) p=$t ;; *) p="$(dirname "$p")/$t" ;; esac
+  done
+  printf '/proc/1/root%s' "$p"
+}
+
+STATE="${AUDIT_STATE:-/dev/shm/claude-guardian-audit}"
+SYSLOG_SOCKET="${AUDIT_SYSLOG_SOCKET-$(host_path /dev/log)}"
+num() { case "$1" in ''|0|*[!0-9]*) echo "$2" ;; *) echo "$1" ;; esac; }
+RATE=$(num "${AUDIT_RATE:-}" 5)
+BYTE_RATE=$(num "${AUDIT_BYTE_RATE:-}" 2000)
+BURST=$(num "${AUDIT_BURST:-}" 12)
+
+raw=$(timeout 2 head -c 4000 | head -n 1)
+# Character by character, as claude-audit does (linear).
+line=$(printf '%s' "$raw" | jq -Rr '
+  explode
+  | map(if . < 32 or (. >= 127 and . <= 159) or . == 8206 or . == 8207 or . == 8232 or . == 8233
+           or (. >= 8234 and . <= 8238) or (. >= 8294 and . <= 8297) then 32 else . end)
+  | implode | sub("^ +"; "") | sub(" +$"; "")' 2>/dev/null) || exit 0
+[ -n "$line" ] || exit 0
+# The manager's lines start with the tag and the hook's time; both go (the
+# guardian's log and the syslog carry their own time, which the manager cannot
+# set). Anything else is marked as such.
+case "$line" in
+  "claude-audit "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]" "[0-9][0-9]:[0-9][0-9]:[0-9][0-9]" "*)
+    line=${line#claude-audit ????-??-?? ??:??:?? } ;;
+  "claude-audit "*) line=${line#claude-audit } ;;
+  *) line="(not from claude-audit) $line" ;;
+esac
+if [ "${GUARDIAN_AUDIT_UNLIMITED:-}" = 1 ]; then
+  line="guardian $line"
+else
+  case "$line" in "guardian "*) line="(not from claude-audit) $line" ;; esac
+fi
+
+mkdir -p "$STATE" 2>/dev/null || exit 0
+dropped=0
+if [ "${GUARDIAN_AUDIT_UNLIMITED:-}" != 1 ]; then
+bytes=$(LC_ALL=C; printf '%s' "${#line}")
+exec 9> "$STATE/lock"
+flock -w 2 9 || exit 0
+# Token buckets in thousandths: lines and bytes, refilled per millisecond.
+now=$(date +%s%3N)
+lcap=$(( RATE * BURST * 1000 )); bcap=$(( BYTE_RATE * BURST * 1000 ))
+last="" lt="" bt="" dropped=""
+read -r last lt bt dropped 2>/dev/null < "$STATE/bucket" || true
+case "$last" in ''|*[!0-9]*) last=$now; lt=$lcap; bt=$bcap ;; esac
+case "$lt" in ''|*[!0-9]*) lt=$lcap ;; esac
+case "$bt" in ''|*[!0-9]*) bt=$bcap ;; esac
+case "$dropped" in ''|*[!0-9]*) dropped=0 ;; esac
+elapsed=$(( now - last )); [ "$elapsed" -ge 0 ] || elapsed=0
+lt=$(( lt + elapsed * RATE )); [ "$lt" -le "$lcap" ] || lt=$lcap
+bt=$(( bt + elapsed * BYTE_RATE )); [ "$bt" -le "$bcap" ] || bt=$bcap
+if [ "$lt" -lt 1000 ] || [ "$bt" -lt $(( bytes * 1000 )) ]; then
+  echo "$now $lt $bt $((dropped + 1))" > "$STATE/bucket"
+  exit 0
+fi
+echo "$now $((lt - 1000)) $((bt - bytes * 1000)) 0" > "$STATE/bucket"
+exec 9>&-
+fi
+
+stamp=$(date '+%Y-%m-%d %H:%M:%S')
+emit() {
+  echo "audit $stamp $1" >&2
+  [ -n "$SYSLOG_SOCKET" ] || return 0
+  # --size: logger cuts at 1024 bytes otherwise. timeout: a syslog daemon
+  # that stops reading must not hold up every later line.
+  if ! timeout 2 logger --socket-errors=on --size 4096 -u "$SYSLOG_SOCKET" -t claude-audit -p user.notice -- "$1" 2>/dev/null; then
+    if [ ! -e "$STATE/syslog-warned" ]; then
+      : > "$STATE/syslog-warned"
+      echo "audit $stamp could not write to the host syslog ($SYSLOG_SOCKET); audit lines stay in this log only." >&2
+    fi
+  fi
+}
+[ "$dropped" -eq 0 ] || emit "rate limit: $dropped audit lines dropped (over $RATE lines or $BYTE_RATE bytes a second)"
+emit "$line"
+exit 0

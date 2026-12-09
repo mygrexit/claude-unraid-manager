@@ -13,7 +13,8 @@ What each layer actually enforces:
 | Guardian has no network; its sockets are only mounted into this container, read-only | Docker (`--network none`, bind mounts) | **Yes** |
 | `/host/boot` read-only, no shares mounted | Docker bind mounts | **Yes behind the guardian** (nothing can start a container that mounts more); **no** with the raw socket |
 | Permission prompts | Claude Code, inside the container | No: a setting Claude's own user can change |
-| `claude-guard` hook | text match on the command | No: variables or a script written first get past it |
+| `claude-guard` hook | text match on the command (and on the target path of `Write`/`Edit` for its own and the audit log's files) | No: variables or a script written first get past it |
+| Audit log (`claude-audit` hook) | a hook writes one line per tool call; the guardian keeps a copy | Records, does not prevent. Old lines in the guardian's log and the syslog are out of Claude's reach; Claude can still change the files behind it (it is root in its container); the guard asks first, and the guardian reports changed files within a minute |
 | `CLAUDE.md` rules | the model | No |
 
 **The raw Docker socket is equivalent to root access on the host.** Any container
@@ -34,7 +35,7 @@ the start log says so.
 
 **claude-unraid-manager-guardian** (`unraid-template-guardian.xml`) is the
 same image as claude-unraid-manager, started with `guardian` instead of
-Claude. It holds the real Docker socket and gives claude-unraid-manager two
+Claude. It holds the real Docker socket and gives claude-unraid-manager three
 unix sockets in `/var/run/claude-guardian` on the host (RAM, recreated each
 start, mode 0600), which only claude-unraid-manager mounts, read-only:
 
@@ -91,9 +92,35 @@ interfaces.
   only ask for a scan: one word is read from the connection and ignored, and
   the script is fixed in the image.
 
-**Robustness:** if the filter or the scan service stops, the guardian exits
-and Docker restarts it (`--restart unless-stopped`); a healthcheck watches
-both sockets. At boot Unraid starts containers in the Docker tab's order, so
+**`audit.sock`: the audit log's second copy.** claude-unraid-manager's
+`claude-audit` hook sends each line here; the guardian writes it to its own
+log and to the Unraid syslog, with its own time stamp, cleaned of control
+characters, cut at 4000 bytes and rate limited (see [Audit log](#audit-log)).
+Nothing is read back: Claude can add lines but not change or erase the ones
+already written.
+
+**File check.** Every minute the guardian compares the files the audit log
+and the guard rely on, inside each container that mounts its directory, with
+its own copies (the same image): the managed settings in `/etc/claude-code`,
+the two hooks, the programs and libraries they run, `ld.so.preload`. It
+reaches them through the host's process table (`/proc/<pid>/root`), outside
+Claude's reach. When they start to differ it writes a `guardian changed` line
+to the audit log (not subject to the rate limit), again every hour while
+they do, and `guardian restored` when they match again. Lines sent to the
+socket that start with `guardian` are marked `(not from claude-audit)`, so
+Claude cannot forge these.
+
+A package installed with `apt` adds files to `/usr/bin` and `/usr/lib`; new
+files there are not reported, an upgraded one is. Such an install also
+rebuilds the library cache (`ld.so.cache`); if that is all that changed, a
+single `guardian noted` line says so in plain words. While the two containers
+run different images (one updated, the other not yet), the check pauses and
+says so once, and says so again when it resumes.
+
+**Robustness:** the file check restarts itself a minute after it stops, and
+the guardian's other services keep running meanwhile. If the filter, the scan
+service or the audit log service stops, the guardian exits and Docker restarts it (`--restart unless-stopped`);
+a healthcheck watches all three sockets. At boot Unraid starts containers in the Docker tab's order, so
 keep the guardian above claude-unraid-manager. If it comes up later anyway,
 claude-unraid-manager waits up to a minute at start, then starts Claude and
 rewrites `CLAUDE.md` as soon as the guardian is reachable.
@@ -160,7 +187,10 @@ Three independent layers, in order of how much you should rely on them:
    refuses writes and the guard has nothing to add), remounts and namespace
    changes, service restarts, cron/`at` entries and `emcmd` made through
    `host` (all would run outside the read-only view), `docker rm`/`prune`,
-   `zfs destroy`/`rollback`. In Manual mode you would
+   `zfs destroy`/`rollback`, and writes to the files behind the audit log
+   and the guard (their programs in `/usr/local/bin`, `/etc/claude-code`,
+   any `.claude/settings.json` or `settings.local.json`; for these the guard
+   also checks the `Write` and `Edit` tools, by resolved path). In Manual mode you would
    have been asked anyway; the gain is the `claude-guard:` line telling you,
    in plain words, what this class of command does and what to check. In
    auto mode it takes these commands away from the classifier and back to
@@ -180,7 +210,16 @@ Three independent layers, in order of how much you should rely on them:
 
 All of this lives in `~/.claude/settings.json` inside the persisted home
 directory and can be edited. It protects against mistakes, not against a
-determined adversary with socket access. The file is seeded on first start.
+determined adversary with socket access. The two hooks (the guard and the
+audit log) are also registered in `/etc/claude-code/managed-settings.json`
+in the image: Claude Code applies that file above every user setting, so
+deleting a hook from `settings.json` or setting `disableAllHooks` there does
+not switch them off, and an update restores the file. It is not a boundary
+either: Claude runs as root in the container and could edit that file too
+(the edit is logged first, see [Audit log](#audit-log)). If you log in with a
+Team or Enterprise account whose organisation delivers its own managed
+policy, Claude Code uses only that one and ignores the image's file; the
+copies in `settings.json` still apply then. The file is seeded on first start.
 When an update ships new settings, they are merged in once underneath your
 own keys (a `settings.json.bak` is kept); your values always win. New shipped
 deny entries are added to your deny list; your allow list is left exactly as
@@ -193,7 +232,105 @@ the container resumes the last conversation on start, it comes back in auto
 mode after a restart until you switch back or start a fresh conversation
 (`/clear`).
 
+## Audit log
+
+Every tool call Claude makes is written down, one line per event, so you can
+see afterwards what it did and why. Claude Code calls the `claude-audit` hook
+before each tool call (the line is written before anything runs; if it
+cannot be written anywhere, the call does not run), when a permission prompt
+is shown, after the call (with its duration, exit code or reason for a
+failure), when auto mode refuses a call, when a session starts or ends, when
+you send a message (its length only) and when a settings file changes.
+`claude-guard` adds its own line when it blocks a command or asks about it.
+
+Where to read it:
+
+| Where | What | Who can erase it |
+|---|---|---|
+| Docker tab → **claude-unraid-manager-guardian** → Logs | lines starting with `audit`, with the guardian's own time stamp (it replaces the one the hook wrote) | not Claude. The guardian takes on average 5 lines and 2000 bytes a second (bursts of 12 seconds' worth), far more than Claude's own calls need; a flood is cut to about 7 MB an hour, so older lines stay for hours, and it logs how many lines it dropped |
+| Tools → **System Log** (Unraid syslog), tag `claude-audit` | the same lines | not Claude. Unraid keeps the syslog in RAM; it survives a reboot only with *Mirror syslog to flash* or a syslog server (Settings → Syslog Server) |
+| Docker tab → **claude-unraid-manager** → Logs | the same lines as written by the hook | Claude could flood this log until Docker rotates it. Without the guardian (full access) this is the only copy |
+
+A line looks like this:
+
+```
+claude-audit 2026-12-09 14:02:11 wants Bash session=1a2b3c4d call=AbCd1234 mode=manual :: docker restart plex why="Restart Plex to pick up the new config"
+claude-audit 2026-12-09 14:02:11 asks-user Bash session=1a2b3c4d call=AbCd1234 mode=manual :: docker restart plex why="Restart Plex to pick up the new config"
+claude-audit 2026-12-09 14:02:15 done Bash session=1a2b3c4d call=AbCd1234 mode=manual took=3.2s :: docker restart plex
+claude-audit 2026-12-09 14:05:40 guard-blocked Bash session=1a2b3c4d call=EfGh5678 reason="wipefs" :: wipefs -a /dev/sdb
+```
+
+| Word | Meaning |
+|---|---|
+| `wants` | Claude is about to use a tool. Every call has one |
+| `asks-user` | a permission prompt was shown to you |
+| `done` / `failed` | the tool ran; `failed` with `exit=`, `interrupted` or a short `reason=` |
+| `started` | the tool runs on in the background (a subagent, a background command); its result comes back later as `prompt … call=<same id> source=background-result` |
+| `denied` | auto mode refused the call, with the classifier's reason |
+| `guard-blocked` / `guard-asks` | claude-guard's decision and the first sentence of its reason |
+| `session`, `prompt`, `config` | a session started or ended; you sent a message; a settings file changed, or the container started (audit log on or off) or is stopping |
+| `guardian changed` / `guardian restored` | from the guardian's file check: files the audit log and the guard rely on differ from the image, or match it again |
+| `guardian noted` | only the library cache changed, usually because a package was installed in the container (said once) |
+| `guardian watch` | the file check paused (the two containers run different images) or resumed, or stopped and restarts |
+
+A `wants` with `asks-user` and no `done` or `failed` after it is a call you
+declined (no hook reports your answer directly). `call=` links the lines of
+one call (a prompt carries no call id of its own; `asks-user` gets the one of
+the `wants` line with the same input just before it), `session=` the calls of one conversation, `mode=` is the permission
+mode at that moment (`manual`, `auto`, …), `agent=` names a subagent, and
+`remote-control=connected` on a `prompt` line means Remote Control was
+connected when the message came in. `why=` is Claude's own one-line
+description of a command, the same text the permission prompt shows.
+
+What is logged: for commands the command line, for file tools the path and
+the size of what is written, for web tools the URL or query, for other tools
+only the names of their arguments. Never logged: file contents, command
+output, the text of your messages. Values after `password=`, `token=`,
+`Authorization:` and similar, passwords in URLs (`user:pass@`), `-u user:pass`
+and API keys of common formats are replaced by `[redacted]`. That is a best
+effort: a secret in another shape (`mysql -phunter2`, a password as a bare
+argument) ends up in the log. The syslog is part of Unraid's diagnostics
+zip; check it before you post one. Long commands keep their first 525 and last
+175 characters, with the number of characters left out in between.
+
+Switching it off: container settings → **Audit Log** → `false` → Apply (an
+older template without the field: add a variable `AUDIT_LOG` = `false`). The
+hook reads the switch from the environment of the container's main process,
+which only the container settings set, not from a file or from its own
+environment (a settings file's `env` reaches hooks). Every start logs
+`config … :: audit log on` or `… audit log switched off`, and a stop logs
+`container stopping`, so a gap in the log has a visible reason. Claude is
+told never to switch it off itself. The guard has no switch.
+
+What it does not do: it records, it does not prevent. Claude runs as root in
+its container and could switch future lines off by changing the hooks, the
+managed settings or a program they use. Three things stand in the way, none
+of them a wall:
+
+- The guard asks you before a command writes to those files, in every
+  permission mode: any command that writes something (a writing tool or a
+  redirection) and names one of them, wherever the name stands. It matches
+  text: a name assembled from pieces gets past it. For its own settings files
+  Claude Code shows its own prompt instead of the guard's reason; the
+  `guard-asks` line is in the log either way.
+- The command that does it is logged before it runs, and an edit of a
+  settings file produces a `config` line.
+- Behind the guardian, the file check reports a changed file within a minute,
+  in the guardian's log and the syslog.
+
+A settings file's `env` reaches the hooks. They run with a fixed `PATH` and
+`HOME` (jq would load `~/.jq`) and ignore `BASH_ENV`. `LD_PRELOAD` in a
+settings file's `env` cannot be shut out from inside a script; there, only
+the guard's question before the settings file is written stands in the way. When the container starts after an update, the
+shipped guard and audit hooks in `~/.claude/settings.json` are put back as
+shipped (your own hooks there stay). Any process in the container can
+send a line that looks like an audit line to the guardian; the guardian
+marks text that does not start like one as `(not from claude-audit)`, but a
+well-formed forgery cannot be told apart. And a command that runs a script
+is logged as that command line, not as what the script does.
+
 ## Prompt injection
+
 
 Claude reads container logs and files to do its job. Anything an attacker can
 get into those (a crafted user agent in a web server log, a file name in a
@@ -208,8 +345,8 @@ What this image does about it:
 - Sessions start in Manual mode, so the command Claude proposes is shown to
   you before it runs. **Reading that prompt is the real control.**
 - The guard's ask tier makes the commands an injection would go for (download
-  and run, send data out, delete, write to the flash drive) prompt you with a
-  reason, even in auto mode.
+  and run, send data out, delete, write to the flash drive, switch off the
+  audit log or the guard) prompt you with a reason, even in auto mode.
 - `logs <container>` reads logs with terminal escape codes stripped (they can
   hide text) and framed as untrusted data; Claude is told to use it and to
   report, not follow, instructions it finds in logs or files.

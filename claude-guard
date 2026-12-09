@@ -1,5 +1,12 @@
-#!/bin/bash
-# claude-guard — PreToolUse hook for the Bash tool.
+#!/bin/bash -p
+# claude-guard — PreToolUse hook for the Bash and Monitor tools (both run
+# shell commands; `.tool_input.command`) and for the file tools Write, Edit,
+# MultiEdit and NotebookEdit (only to protect the audit and guard files).
+#
+# A settings file's `env` reaches hooks. Installed, the guard fixes PATH and
+# HOME and ignores BASH_ENV (bash -p). LD_PRELOAD cannot be shut out from
+# inside a script (the library is loaded before it runs); writing a settings
+# file asks, which is the only line of defence there.
 #
 # Permission deny rules only match the outermost command Claude writes, so
 # `Bash(mkfs*)` does not stop `host mkfs.ext4 /dev/sdb` or
@@ -20,14 +27,59 @@
 #           reason line; in auto mode it restores the human decision for the
 #           class of commands a prompt injection would go for.
 # Any other failure exits 1 so that `onFailure: "block"` in settings.json applies.
-# Registered in settings.json under hooks.PreToolUse.
+# Registered under hooks.PreToolUse in /etc/claude-code/managed-settings.json
+# (no user setting can remove it) and in ~/.claude/settings.json.
+# Both decisions are also written to the audit log (claude-audit --guard).
 set -uo pipefail
+# Installed: a fixed PATH and no preloaded library. Claude Code passes the
+# `env` of every settings file to hooks; a PATH with a fake grep or jq in
+# front would otherwise let every command through.
+# -ef is a shell builtin (a fake readlink cannot hide the installed copy);
+# HOME points nowhere because jq loads definitions from ~/.jq.
+if [ "$0" -ef /usr/local/bin/claude-guard ]; then
+  PATH=/usr/bin:/bin:/usr/sbin:/sbin
+  HOME=/nonexistent
+fi
 
-if ! cmd=$(jq -r '.tool_input.command // empty' 2>/dev/null); then
+input=$(cat)
+if ! cmd=$(jq -r '.tool_input.command // empty' 2>/dev/null <<< "$input"); then
   echo "claude-guard: could not parse hook input; blocking to be safe." >&2
   exit 1
 fi
-[ -n "$cmd" ] || exit 0
+
+# The decision goes into the audit log next to the call (claude-audit), with
+# the first sentence of the reason. Never on stdout: that is the decision.
+audit() {
+  "$(dirname "$0")/claude-audit" --guard "$1" "${2%%. *}" <<< "$input" >/dev/null 2>&1 || true
+}
+ask() {
+  audit asks "$1"
+  jq -cn --arg reason "claude-guard: $1." \
+    '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: $reason}}'
+  exit 0
+}
+
+# The audit log and this guard are only as good as the files that make them:
+# their programs, the managed settings and the settings files that register
+# the hooks. Writing to one always asks, in any permission mode, so that a
+# prompt injection cannot quietly switch them off. Reading stays silent.
+PROTECTED_LABEL="changes the audit log or the command guard (their programs, the managed settings in /etc/claude-code, or a Claude settings file that registers them). Approve only if you asked for exactly that"
+
+# Write, Edit, MultiEdit, NotebookEdit: the target path, resolved (relative to
+# the session's directory, through "..", "//" and existing symlinks).
+if [ -z "$cmd" ]; then
+  if ! path=$(jq -r '(.tool_input.file_path // .tool_input.notebook_path // empty) as $p
+      | if ($p | startswith("/")) then $p else (.cwd // "/") + "/" + $p end' 2>/dev/null <<< "$input"); then
+    echo "claude-guard: could not parse hook input; blocking to be safe." >&2
+    exit 1
+  fi
+  [ -n "$path" ] || exit 0
+  path=$(realpath -m -- "$path" 2>/dev/null) || path=""
+  if [[ "$path" =~ ^(/etc/claude-code(/|$)|/etc/ld\.so\.preload$|/usr/local/bin/claude-(audit|guard)$|.*/\.claude/settings(\.local)?\.json$) ]]; then
+    ask "$PROTECTED_LABEL"
+  fi
+  exit 0
+fi
 
 # Normalise before matching: drop empty quote pairs and backslashes
 # (mk''fs, mk\fs), collapse // and /./ so the path rules see canonical paths.
@@ -72,11 +124,12 @@ for rule in "${rules[@]}"; do
   label=${rule%%|*}
   regex=${rule#*|}
   if printf '%s\n' "$norm" | grep -Eq -- "$regex"; then
+    audit blocked "$label"
     {
       echo "claude-guard blocked this command: $label."
       echo "This class of command is never run from this container, even when asked."
       echo "If the user really wants it, they should run it themselves from the Unraid terminal."
-      echo "The guard is registered in ~/.claude/settings.json (hooks.PreToolUse)."
+      echo "The guard is registered in /etc/claude-code/managed-settings.json (hooks.PreToolUse)."
     } >&2
     exit 2
   fi
@@ -104,7 +157,18 @@ SH='(ba|da|z)?sh'
 # through busybox.
 INVOKE="${CMD_START}(${SH}[[:space:]]+-[a-z]*c[[:space:]]+)?${Q}(/[^[:space:]\"']*/)?(busybox[[:space:]]+)?"
 # Tools that write a file at a given path; shared by the flash and cron rules.
-WRITE_VERBS='(cp|mv|rsync|install|ln|tee|rm|mkdir|touch|truncate|chmod|chown|sed|tar|unzip|dd|curl|wget|cd|find|xargs)'
+WRITE_VERBS='(cp|mv|rsync|install|ln|tee|sponge|rm|mkdir|touch|truncate|chmod|chown|sed|patch|tar|unzip|dd|curl|wget|cd|find|xargs|python[0-9.]*|perl)'
+# The files behind the audit log and the guard (see PROTECTED_LABEL above).
+# Not tied to the position of the path: a command that writes anything
+# (a writing tool or a redirection) and names one of these anywhere asks, so
+# `cd /etc && touch claude-code/x` and `f=/etc/claude-code/x; touch $f` do too.
+# Names: claude-code, claude-audit, claude-guard, managed-settings, a
+# .claude directory, a glob in /etc or /usr/local/bin, ld.so.preload.
+PROTECTED="(claude-code|claude-audit|claude-guard|managed-settings|(^|[^[:alnum:]_.-])\\.claude(/|${T})|/etc/[^/[:space:]\"']*[*?[]|/usr/local/(bin/)?[^/[:space:]\"']*[*?[]|ld\\.so\\.preload)"
+# Writing: a writing tool as a command word, or any redirection left after
+# the harmless ones (>/dev/null, 2>&1, >&2) are taken out: >, >>, &>, >&file.
+WRITES="(${B}(${WRITE_VERBS:1:${#WRITE_VERBS}-2}|unlink|link|gzip|gunzip|bzip2|xz|zstd|sort|uniq|split|shuf|ed|ex|awk|gawk|mawk|cpio|zip|vi|vim|nano)[[:space:]]|>)"
+
 # A remote rsync target: user@host:, host:/path, or rsync:/ (the normalisation
 # above has already collapsed "rsync://" to "rsync:/").
 RSYNC_REMOTE="rsync[[:space:]]+[^;&|]*(@|rsync:/|[[:space:]][^[:space:]/\"']+:[^[:space:]]*)"
@@ -132,19 +196,24 @@ ask_rules=(
   "hands work to a host service that runs it outside this container (cron, at, or emcmd for the Unraid web interface). That work is not bound by this container's protections, such as a read-only flash drive|(${INVOKE}(crontab([[:space:]]+-u[[:space:]]+[^-[:space:]][^[:space:]]*)?([[:space:]]+(-[^lu[:space:]]|-l[^[:space:]]|[^-[:space:]]|-${T})|[[:space:]]*([;&|<>)\"']|$))|at[[:space:]]+(-|now|noon|midnight|teatime|tomorrow|next|[0-9]{1,2}(:[0-9]{2}|[[:space:]]*[ap]m))|batch([[:space:]]+-|[[:space:]]*([;&|<>)\"']|$))|emcmd${T})|(>>?[[:space:]]*|${B}${WRITE_VERBS}[[:space:]]+[^;&|]*)${Q}/(etc/cron|var/spool/cron))"
 )
 
+# First: the audit log's and the guard's own files.
+if printf '%s\n' "$norm" | grep -Eq -- "$PROTECTED" \
+   && printf '%s\n' "$norm" | sed -E 's#(&|[0-9]*)>>?[[:space:]]*/dev/null##g; s#[0-9]*>&[0-9-]+##g' | grep -Eq -- "$WRITES"; then
+  ask "$PROTECTED_LABEL"
+fi
+
 for rule in "${ask_rules[@]}"; do
   label=${rule%%|*}
   regex=${rule#*|}
   if printf '%s\n' "$norm" | grep -Eq -- "$regex"; then
-    jq -cn --arg reason "claude-guard: $label." \
-      '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: $reason}}'
-    exit 0
+    ask "$label"
   fi
 done
 
 # Last, so that a more specific reason (network, deletion) wins over this one.
 # The mount check runs only for commands that mention the flash drive.
 if printf '%s\n' "$norm" | grep -Eq -- "$FLASH_TOUCH" && [ "$("$(dirname "$0")/boot-mode")" = "rw" ]; then
+  audit asks "works with files on the Unraid flash drive"
   jq -cn --arg reason "claude-guard: works with files on the Unraid flash drive, where the server's configuration lives. A wrong change there can stop Unraid from booting properly; check the path and whether anything is written." \
     '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: $reason}}'
   exit 0

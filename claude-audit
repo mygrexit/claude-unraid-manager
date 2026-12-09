@@ -1,0 +1,305 @@
+#!/bin/bash -p
+# claude-audit — hook for every Claude Code tool call: one line per event in
+# the audit log, so that the user can see afterwards what Claude did.
+#
+# Registered in /etc/claude-code/managed-settings.json (which no user
+# setting can switch off) and, identically, in ~/.claude/settings.json (for
+# a login whose organisation delivers its own managed policy, which then
+# replaces the file). Claude Code runs an identical handler once.
+#
+# Where the line goes:
+#   1. this container's Docker log (PID 1's stdout): Docker tab → Logs.
+#   2. the guardian, if mounted (audit.sock): it writes the line to its own
+#      Docker log and to the Unraid syslog (Tools → System Log), where Claude
+#      cannot delete or rotate it. See guardian-audit.
+#
+# One line per event, a fixed layout, the free text last:
+#
+#   claude-audit <time> <event> <tool> [key=value …] :: <what>
+#
+#   event    session    a session started or ended
+#            prompt     the user sent a message (only its length is logged)
+#            wants      Claude is about to use a tool (before anything runs)
+#            asks-user  a permission prompt was shown
+#            done       the tool ran (with its duration)
+#            failed     the tool ran and failed (exit code, or a short reason)
+#            denied     auto mode refused the call
+#            guard-blocked / guard-asks   claude-guard's decision, with its reason
+#            config     a settings file changed while Claude ran
+#   what     Bash: the command; file tools: the path (and size, never the
+#            content); web: the URL or query; other tools: their argument names.
+#            Claude's own one-line description of a command follows as why="…".
+#
+# Never logged: file contents, command output, the text of the user's
+# messages. Values after password=, token= and similar, credentials in URLs
+# and API keys are replaced by [redacted]; that is a best effort, not a promise.
+# Control characters are removed, so a line cannot fake another one or hide
+# text from a terminal.
+#
+# claude-guard calls `claude-audit --guard <blocked|asks> <reason>` with the
+# same hook input, so its decision is in the log next to the call.
+#
+# Exit status: 0 when the line was written to at least one place, 1 otherwise
+# (also when the hook input was unreadable). PreToolUse registers it with
+# onFailure "block": no record, no tool call.
+#
+# Switched off (template setting Audit Log = false): AUDIT_LOG=false in the
+# environment of the container's main process (/proc/1/environ), which only
+# the container settings set; not the hook's own environment, which a
+# settings file's `env` can change. Then this hook writes nothing, the
+# guard's decisions neither. The entrypoint logs at every start whether it is
+# on or off (claude-audit --notice, which writes either way).
+# `bash -p`: BASH_ENV and functions from the environment are ignored, so a
+# settings file's `env` cannot run code before this script.
+#
+# Tests: CLAUDE_AUDIT_SINK replaces the Docker log, CLAUDE_AUDIT_SOCK the
+# guardian's socket, CLAUDE_AUDIT_STATE the state directory,
+# CLAUDE_AUDIT_ENVIRON the main process's environment. Installed (the image) both are fixed, and so is PATH:
+# Claude Code passes the `env` of every settings file to hooks, and a line in
+# a project's settings must not be able to send the log elsewhere.
+set -uo pipefail
+
+guard_decision=""
+guard_reason=""
+notice=0
+if [ "${1:-}" = "--guard" ]; then
+  guard_decision=${2:-}
+  guard_reason=${3:-}
+elif [ "${1:-}" = "--notice" ]; then
+  notice=1
+fi
+
+# Installed: fixed paths, PATH and HOME. -ef is a shell builtin, so a fake
+# readlink in PATH cannot hide that this is the installed copy. /usr/bin
+# comes first (nothing in /usr/local or /usr/sbin stands in for jq), and HOME
+# points nowhere because jq loads definitions from ~/.jq.
+if [ "$0" -ef /usr/local/bin/claude-audit ]; then
+  SINK=/proc/1/fd/1
+  SOCK=/run/guardian/audit.sock
+  STATE=/dev/shm/claude-audit
+  ENVIRON=/proc/1/environ
+  PATH=/usr/bin:/bin:/usr/sbin:/sbin
+  HOME=/nonexistent
+else
+  SINK="${CLAUDE_AUDIT_SINK:-/proc/1/fd/1}"
+  SOCK="${CLAUDE_AUDIT_SOCK:-/run/guardian/audit.sock}"
+  STATE="${CLAUDE_AUDIT_STATE:-/dev/shm/claude-audit-$(id -u)}"
+  ENVIRON="${CLAUDE_AUDIT_ENVIRON:-/proc/1/environ}"
+fi
+if [ "$notice" = 0 ]; then
+  case "$(tr '\0' '\n' < "$ENVIRON" 2>/dev/null | sed -n 's/^AUDIT_LOG=//p' | tail -n 1)" in
+    false|False|FALSE|no|off|0) cat > /dev/null; exit 0 ;;
+  esac
+fi
+# Remote Control is connected while Claude Code sets this (v2.1.199+).
+RC=${CLAUDE_CODE_BRIDGE_SESSION_ID:+1}
+
+input=$(cat)
+
+# The jq program, in a quoted heredoc so that quotes in it need no escaping.
+read -r -d '' FORMAT <<'JQ'
+  # One line, no control characters (C0, DEL, C1), no line or paragraph
+  # separators, no bidirectional marks: each becomes a space. Character by
+  # character (linear; a regex replace is quadratic in the number of
+  # matches), on at most 4000 characters.
+  def clean: tostring | .[0:4000] | explode
+    | map(if . < 32 or (. >= 127 and . <= 159) or . == 8206 or . == 8207 or . == 8232 or . == 8233
+             or (. >= 8234 and . <= 8238) or (. >= 8294 and . <= 8297) then 32 else . end)
+    | implode;
+  def redact:
+    gsub("(?<a>[a-zA-Z][a-zA-Z0-9+.-]*://)[^/@\\s:]+:[^/@\\s]+@"; "\(.a)[redacted]@")
+    | gsub("(?i)(?<k>authorization|token|secret|passw(or)?d|passwd|api[_-]?key|apikey|access[_-]?key|private[_-]?key|client[_-]?secret)(?<s>[\"']?\\s*[=:]\\s*[\"']?)(?<v>(bearer|basic)\\s+)?[^\\s\"'&;|,]+"; "\(.k)\(.s)\(.v // "")[redacted]")
+    | gsub("(?i)(?<k>(^|\\s)--?[a-z-]*(token|secret|passw(or)?d|passwd|api[_-]?key|apikey)\\s+)[\"']?[^\\s\"'&;|]+[\"']?"; "\(.k)[redacted]")
+    | gsub("(?i)(?<k>\\b(bearer|basic)\\s+)[A-Za-z0-9._~+/=-]{8,}"; "\(.k)[redacted]")
+    | gsub("(?<o>(^|\\s)(-u|--user)[ =])(?![0-9]+:[0-9]+(\\s|$))[^\\s:]+:[^\\s]+"; "\(.o)[redacted]")
+    | gsub("\\b(sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[abpr]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,})"; "[redacted]");
+  # Long text keeps its start and its end (the end of a command can matter
+  # as much as its start), with the number of characters left out.
+  def cut($n): if length > $n
+    then .[0:($n * 3 / 4 | floor)] + " …[" + ((length - $n) | tostring) + " chars]… " + .[(length - ($n / 4 | floor)):]
+    else . end;
+  def short($n): if length > $n then .[0:$n] + "…" else . end;
+  def lines: if type != "string" or . == "" then 0
+    else (split("\n") | length) - (if endswith("\n") then 1 else 0 end) end;
+  def q: "\"" + (clean | redact | short(160) | gsub("\""; "'")) + "\"";
+
+  (.tool_input // {}) as $input_tool_input
+  | (.session_id // "" | tostring) as $input_session
+  | (.tool_use_id // "" | tostring) as $input_call
+  | (.tool_input // {}) as $i
+  | (.tool_name // "") as $tool
+  | (.hook_event_name // "") as $ev
+  | (if ($i | type) == "object" then $i else {} end) as $i
+
+  # What the call is about.
+  | (if $tool == "Bash" then ($i.command // "")
+     elif $tool == "Monitor" then ($i.command // (if ($i.ws | type) == "object" then "websocket " + ($i.ws.url // "") else null end) // "")
+     elif $tool == "Write" then "\($i.file_path // "") (\($i.content // "" | length) chars, \($i.content | lines) lines)"
+     elif $tool == "Edit" then "\($i.file_path // "") (\($i.old_string | lines) lines → \($i.new_string | lines) lines\(if $i.replace_all then ", every occurrence" else "" end))"
+     elif $tool == "MultiEdit" then "\($i.file_path // "") (\($i.edits // [] | length) edits)"
+     elif $tool == "NotebookEdit" then "\($i.notebook_path // "") (\($i.edit_mode // "replace") cell)"
+     elif $tool == "Read" then ($i.file_path // "")
+     elif $tool == "Glob" or $tool == "Grep" then "\($i.pattern // "")\(if $i.path then " in " + $i.path else "" end)"
+     elif $tool == "WebFetch" then ($i.url // "")
+     elif $tool == "WebSearch" or $tool == "ToolSearch" then ($i.query // "")
+     elif $tool == "Agent" or $tool == "Task" then "\($i.subagent_type // "agent"): \($i.description // "")"
+     elif $tool == "Skill" then ($i.skill // $i.name // "")
+     else "(" + ($i | keys | join(", ")) + ")" end) as $what
+
+  # Claude writes a short description for Bash; it is its own words.
+  | (if ($tool == "Bash" or $tool == "Monitor") and (($i.description // "") != "")
+     then " why=" + ($i.description | q) else "" end) as $why
+
+  | (if $ev == "PostToolUseFailure" then
+       ((.error // "") | tostring) as $e
+       | if .is_interrupt then "interrupted"
+         elif ($e | test("^(Error: )?Exit code [0-9]+")) then "exit=" + ($e | capture("^(Error: )?Exit code (?<n>[0-9]+)").n)
+         else "reason=" + ($e | split("\n")[0] | q) end
+     elif $ev == "PostToolUse" and ((.tool_response | type) == "string") then
+       # Managed PostToolUse hooks also see some failed calls; the response is then the error text.
+       (.tool_response) as $e
+       | if ($e | test("^(Error: )?Exit code [0-9]+")) then "exit=" + ($e | capture("^(Error: )?Exit code (?<n>[0-9]+)").n)
+         else "reason=" + ($e | split("\n")[0] | q) end
+     else "" end) as $failure
+
+  # A tool that runs on in the background (a subagent, Bash with
+  # run_in_background): PostToolUse marks its start, not its end. Its result
+  # comes back later as a message (<task-notification>) that names the call.
+  | ((.tool_response | type) == "object"
+     and ((.tool_response.isAsync? == true) or (.tool_response.status? == "async_launched")
+          or ((.tool_response.backgroundTaskId? // "") | tostring) != "")) as $async
+  | (if $ev == "UserPromptSubmit" and ((.prompt // "") | tostring | test("^\\s*<task-notification>"))
+     then ((.prompt | tostring | capture("<tool-use-id>(?<id>[A-Za-z0-9_-]+)</tool-use-id>").id // "?") | .[-8:])
+     else "" end) as $notified
+
+  | (if $guard != "" then "guard-" + $guard
+     elif $ev == "SessionStart" or $ev == "SessionEnd" then "session"
+     elif $ev == "UserPromptSubmit" then "prompt"
+     elif $ev == "PreToolUse" then "wants"
+     elif $ev == "PermissionRequest" then "asks-user"
+     elif $ev == "PostToolUse" then (if $failure != "" then "failed" elif $async then "started" else "done" end)
+     elif $ev == "PostToolUseFailure" then "failed"
+     elif $ev == "PermissionDenied" then "denied"
+     elif $ev == "ConfigChange" then "config"
+     else ($ev | ascii_downcase) end) as $word
+
+  | ({"default": "manual", "acceptEdits": "accept-edits", "bypassPermissions": "bypass",
+      "dontAsk": "dont-ask"}[.permission_mode // ""] // .permission_mode) as $mode
+
+  | [ "claude-audit",
+      (now | strflocaltime("%Y-%m-%d %H:%M:%S")),
+      $word,
+      (if $tool != "" then ($tool | clean | short(60)) else "-" end),
+      "session=" + ((.session_id // "-") | tostring | .[0:8]),
+      (if .tool_use_id then "call=" + (.tool_use_id | tostring | .[-8:])
+       elif $ev == "PermissionRequest" then "call=\u0001"
+       elif $notified != "" then "call=" + $notified else empty end),
+      (if .agent_type then "agent=" + (.agent_type | clean | short(40)) else empty end),
+      (if $mode then "mode=" + ($mode | clean) else empty end),
+      (if .duration_ms != null then "took=" + (if .duration_ms < 1000 then (.duration_ms | floor | tostring) + "ms" else ((.duration_ms / 100 | round) / 10 | tostring) + "s" end) else empty end),
+      (if $failure != "" then $failure else empty end),
+      (if $ev == "PermissionDenied" then "reason=" + (.reason // "" | q) else empty end),
+      (if $guard != "" then "reason=" + ($greason | q) else empty end),
+      (if $ev == "SessionStart" then "start=" + (.source // "?" | clean) else empty end),
+      (if $ev == "SessionStart" and .model then "model=" + (.model | clean | short(60)) else empty end),
+      (if $ev == "SessionEnd" then "end=" + (.reason // "?" | clean) else empty end),
+      (if $notified != "" then "source=background-result" else empty end),
+      (if $ev == "UserPromptSubmit" then "chars=" + ((.prompt // "") | length | tostring) else empty end),
+      (if ($ev == "UserPromptSubmit" or $ev == "SessionStart") and $rc == "1" then "remote-control=connected" else empty end),
+      (if $ev == "ConfigChange" then "source=" + (.source // "?" | clean) else empty end),
+      (if $ev == "ConfigChange" then ":: " + (.file_path // "" | clean | redact | cut(300))
+       elif $tool != "" then ":: " + ($what | tostring | length as $total
+         # A huge command is first cut to its start and end, so that the
+         # work below stays small; the count left out refers to the original.
+         | (if $total > 3000 then .[0:2000] + " " + .[-1000:] else . end)
+         | clean | redact
+         | if length > 700 then .[0:525] + " …[" + ((([$total, length] | max) - 700) | tostring) + " chars]… " + .[-175:] else . end)
+         + $why
+       else empty end)
+    ] | join(" ")
+
+  # Two more lines for the shell, before the audit line:
+  # - a fingerprint of the call, so that the prompt (PermissionRequest has no
+  #   tool_use_id) gets the call= of its "wants" line
+  # - a name under which only the first of several hooks for the same thing
+  #   logs: the call itself (PreToolUse came twice for a background subagent
+  #   in a live test), its outcome (a failure can reach both PostToolUse and
+  #   PostToolUseFailure) and a guard decision (in case the guard runs twice)
+  | . as $line
+  | (if ($ev == "PreToolUse" and $guard == "") or $ev == "PermissionRequest" then
+       # What names the call (Claude Code may add fields to the prompt's copy
+       # of the input, e.g. for Edit), else the whole input.
+       ($input_tool_input | (.command? // .file_path? // .notebook_path? // .url? // .query? // .pattern?)
+        // . | tojson) as $j
+       | [$input_session, $tool, ($j | length), $j[0:200], $j[-200:]] | tojson
+     else "-" end),
+    (($input_call | gsub("[^A-Za-z0-9_-]"; "")) as $c
+     | if $c == "" then "-"
+       elif $guard != "" then "guard-" + $c
+       elif $ev == "PostToolUse" or $ev == "PostToolUseFailure" then "outcome-" + $c
+       elif $ev == "PreToolUse" then "wants-" + $c
+       else "-" end),
+    $line
+JQ
+
+out=$(printf '%s' "$input" | jq -r \
+  --arg guard "$guard_decision" --arg greason "$guard_reason" --arg rc "${RC:-}" \
+  "$FORMAT" 2>/dev/null) || out=""
+fingerprint="" dedup="" line=""
+{ IFS= read -r fingerprint; IFS= read -r dedup; IFS= read -r line; } <<< "$out"
+
+# Small state in RAM: fingerprints of calls, and who has logged what.
+# Entries older than an hour go, at a session start and now and then.
+# The event word and the header (before " :: "), so that nothing in the
+# logged command is taken for them. A prompt's header carries the placeholder
+# call=<SOH>, which no logged text can contain (control characters are gone).
+read -r _ _ _ word _ <<< "$line"
+header=${line%% :: *}
+ph=$'\001'
+if mkdir -p "$STATE" 2>/dev/null; then
+  case "$word $header" in
+    "session "*" start="*) find "$STATE" -mindepth 1 -mmin +60 -delete 2>/dev/null ;;
+    *) [ $((RANDOM % 200)) -ne 0 ] || find "$STATE" -mindepth 1 -mmin +60 -delete 2>/dev/null ;;
+  esac
+  # Only the first hook for the same outcome or guard decision writes. A
+  # mkdir that fails for another reason (/dev/shm full) does not drop the line.
+  if [ -n "$dedup" ] && [ "$dedup" != "-" ]; then
+    if ! mkdir "$STATE/$dedup" 2>/dev/null && [ -d "$STATE/$dedup" ]; then exit 0; fi
+  fi
+  if [ -n "$fingerprint" ] && [ "$fingerprint" != "-" ]; then
+    fp=$(printf '%s' "$fingerprint" | sha1sum | cut -c1-20)
+    case "$word" in
+      wants)
+        case "$header" in *" call="*)
+          call=${header#* call=}; call=${call%% *}
+          printf '%s' "$call" > "$STATE/req-$fp" 2>/dev/null ;; esac ;;
+      asks-user)
+        call=$(cat "$STATE/req-$fp" 2>/dev/null)
+        case "$call" in ''|*[!A-Za-z0-9_-]*) ;; *) line=${line/ call=$ph / call=$call } ;; esac ;;
+    esac
+  fi
+fi
+line=${line/ call=$ph / }
+
+unreadable=0
+if [ -z "$line" ]; then
+  line="claude-audit $(date '+%Y-%m-%d %H:%M:%S') unreadable - :: hook input was not valid JSON (${#input} characters)"
+  unreadable=1
+fi
+# At most 3900 bytes: a pipe write of up to 4096 bytes is atomic (lines of
+# parallel calls do not interleave), and the guardian reads up to 4000. The
+# limits above keep a normal line well below this.
+line=$(LC_ALL=C; printf '%s' "${line:0:3900}")
+
+written=1
+# The Docker log of this container.
+printf '%s\n' "$line" 2>/dev/null >> "$SINK" && written=0
+# The guardian's copy, which Claude cannot erase. Short timeout: a guardian
+# that hangs must not hold up the tool call.
+if [ -S "$SOCK" ]; then
+  printf '%s\n' "$line" | timeout 2 socat -u - "UNIX-CONNECT:$SOCK" 2>/dev/null && written=0
+fi
+# Unreadable input is a failure too: before a tool call (onFailure "block")
+# nothing runs that the log could not name.
+[ "$unreadable" = 0 ] || exit 1
+exit $written

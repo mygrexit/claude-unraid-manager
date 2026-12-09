@@ -13,7 +13,9 @@ and read them.
 
 On every start it scans your server (pools, array, SMART, containers, VMs,
 plugins, shares, network) and writes a `CLAUDE.md`, so Claude starts with a
-picture of *your* server and the rules for working on it.
+picture of *your* server and the rules for working on it. Every action
+Claude takes is written to an audit log that it cannot erase (behind the
+guardian), in the guardian's log and the Unraid syslog.
 
 **Status: beta.** Tested on the author's two Unraid 7.3.3 servers (ZFS,
 pool-only). Arrays with parity, btrfs and XFS pools have code paths nobody has
@@ -85,7 +87,7 @@ anyway, guardian or not.
 - [docs/usage.md](docs/usage.md): attaching, re-login, a `claude-unraid` host
   command, environment variables, your own `CLAUDE.md` rules, building the image
 - [docs/security.md](docs/security.md): what is enforced where, the guardian,
-  mounts, guard hook, prompt injection
+  mounts, guard hook, audit log, prompt injection
 
 ## Disclaimer
 
