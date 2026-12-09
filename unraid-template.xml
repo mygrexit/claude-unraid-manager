@@ -36,6 +36,13 @@ Remove the Guardian path and add a path /var/run/docker.sock → /var/run/docker
 **Beta**
 Tested on the author's two Unraid 7.3.3 servers (ZFS pools). Needs an Anthropic account: a claude.ai subscription (also for the phone) or an API key. The author accepts no liability for data loss or misconfiguration.</Overview>
   <Changes>
+### 0.3.0-beta.1 (2026-12-09)
+- Audit log: one line for every action Claude takes (command or file, result, the reason given in the prompt), kept by the guardian in its log and in the Unraid syslog, where Claude cannot erase it. Without the guardian (full access) it is only in this container's log. File contents, command output and your messages are not logged.
+- On by default, also for existing installs. To switch it off: Edit → Audit Log: false. Templates from before this version have no Audit Log field; add a Variable with Key AUDIT_LOG and Value false. Each start then logs that it is off.
+- The guardian now checks every minute that the files the audit log and the guard rely on are unchanged, and logs it when they are not.
+- The guard blocks more ways to wipe a disk (blkdiscard, secure erase, new partition tables, zfs destroy -r on a whole pool and more) and always asks before plugin installs, SMART setting changes and writes through /proc/1/root.
+- Update the guardian too. Until both run this version, the audit log is only in this container's log and the file check waits (it logs that).
+
 ### 0.2.0-beta.3 (2026-12-09)
 - Guardian template without an environment variable in Extra Parameters; the image now sets it. Nothing changes in this container.
 
