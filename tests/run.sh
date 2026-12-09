@@ -21,7 +21,15 @@ trap 'stop_scan_server 2>/dev/null || true; kill "${BG_PIDS[@]}" 2>/dev/null || 
 
 FAIL=0
 pass() { echo "  ok   $1"; }
-fail() { echo "  FAIL $1"; FAIL=1; }
+fail() {
+  echo "  FAIL $1"; FAIL=1
+  # CI logs are not always at hand; annotations are.
+  if [ -n "${GITHUB_ACTIONS:-}" ]; then printf '::error title=tests/run.sh::%s\n' "$(printf '%s' "$1" | tr '\n' ' ' | cut -c1-900)"; fi
+}
+# A command that stops the script under set -e, named in CI.
+if [ -n "${GITHUB_ACTIONS:-}" ]; then
+  trap 'printf "::error title=tests/run.sh::stopped at line %s: %s\n" "$LINENO" "$(printf "%s" "$BASH_COMMAND" | cut -c1-300)"' ERR
+fi
 expect_contains()     { if grep -qF -- "$2" "$1"; then pass "contains: $2"; else fail "missing: $2"; fi; }
 expect_not_contains() { if grep -qF -- "$2" "$1"; then fail "unexpected: $2"; else pass "absent: $2"; fi; }
 
