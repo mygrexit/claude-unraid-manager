@@ -1156,8 +1156,9 @@ if [ -z "$out" ] && [ "$(cut -d' ' -f4 "$GA/rl/bucket")" = 1 ]; then pass "guard
 echo "$(( $(date +%s%3N) + 60000 )) 9000000 50000 1" > "$GA/rl/bucket"
 out=$(ga "claude-audit $(head -c 200 /dev/zero | tr '\0' x)")
 if [ -z "$out" ] && [ "$(cut -d' ' -f4 "$GA/rl/bucket")" = 2 ]; then pass "guardian-audit: a long line over the byte budget is dropped"; else fail "byte budget: '$out' $(cat "$GA/rl/bucket")"; fi
-# A second later the line budget has 3 lines again; the drops are reported first.
-echo "$(( $(date +%s%3N) - 1000 )) 0 9000000 4" > "$GA/rl/bucket"
+# A minute later the line budget is full again (a minute, not a second: no
+# room for clock jitter on a busy runner); the drops are reported first.
+echo "$(( $(date +%s%3N) - 60000 )) 0 9000000 4" > "$GA/rl/bucket"
 out=$(ga "claude-audit next second")
 if [[ "$out" == *"rate limit: 4 audit lines dropped (over 3 lines or 1000 bytes a second)"* ]] && [[ "$out" == *"next second"* ]]; then pass "guardian-audit: dropped lines reported with the next line"; else fail "rate limit report: $out"; fi
 # Steady use: a fresh bucket takes a burst of lines at once.
