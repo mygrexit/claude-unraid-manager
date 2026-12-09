@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/bin/bash -p
 # claude-guard — PreToolUse hook for the Bash and Monitor tools (both run
 # shell commands; `.tool_input.command`) and for the file tools Write, Edit,
 # MultiEdit and NotebookEdit (only to protect the audit and guard files).
@@ -26,6 +26,13 @@
 # (no user setting can remove it) and in ~/.claude/settings.json.
 # Both decisions are also written to the audit log (claude-audit --guard).
 set -uo pipefail
+# Installed: a fixed PATH and no preloaded library. Claude Code passes the
+# `env` of every settings file to hooks; a PATH with a fake grep or jq in
+# front would otherwise let every command through.
+if [ "$(readlink -f "$0")" = /usr/local/bin/claude-guard ]; then
+  PATH=/usr/sbin:/usr/bin:/sbin:/bin
+  unset LD_PRELOAD LD_LIBRARY_PATH
+fi
 
 input=$(cat)
 if ! cmd=$(jq -r '.tool_input.command // empty' 2>/dev/null <<< "$input"); then
@@ -61,7 +68,7 @@ if [ -z "$cmd" ]; then
   fi
   [ -n "$path" ] || exit 0
   path=$(realpath -m -- "$path" 2>/dev/null) || path=""
-  if [[ "$path" =~ ^(/etc/claude-code(/|$)|/usr/local/bin/claude-(audit|guard)$|.*/\.claude/settings(\.local)?\.json$) ]]; then
+  if [[ "$path" =~ ^(/etc/claude-code(/|$)|/etc/ld\.so\.preload$|/usr/local/bin/claude-(audit|guard)$|.*/\.claude/settings(\.local)?\.json$) ]]; then
     ask "$PROTECTED_LABEL"
   fi
   exit 0
@@ -144,10 +151,16 @@ SH='(ba|da|z)?sh'
 INVOKE="${CMD_START}(${SH}[[:space:]]+-[a-z]*c[[:space:]]+)?${Q}(/[^[:space:]\"']*/)?(busybox[[:space:]]+)?"
 # Tools that write a file at a given path; shared by the flash and cron rules.
 WRITE_VERBS='(cp|mv|rsync|install|ln|tee|sponge|rm|mkdir|touch|truncate|chmod|chown|sed|patch|tar|unzip|dd|curl|wget|cd|find|xargs|python[0-9.]*|perl)'
-# The files behind the audit log and the guard (see PROTECTED_LABEL above): the
-# managed settings, the two programs (also through a glob in /usr/local/bin),
-# and any .claude/settings.json or settings.local.json.
-PROTECTED="(/etc/claude-code(/|\\*|${T})|/usr/local/bin/(claude-(audit|guard)|[^/[:space:]\"']*[*?[][^/[:space:]\"']*)${T}|(^|[/[:space:]\"'=])\\.claude/settings(\\.local)?\\.json${T})"
+# The files behind the audit log and the guard (see PROTECTED_LABEL above).
+# Not tied to the position of the path: a command that writes anything
+# (a writing tool or a redirection) and names one of these anywhere asks, so
+# `cd /etc && touch claude-code/x` and `f=/etc/claude-code/x; touch $f` do too.
+# Names: claude-code, claude-audit, claude-guard, managed-settings, a
+# .claude directory, a glob in /etc or /usr/local/bin, ld.so.preload.
+PROTECTED="(claude-code|claude-audit|claude-guard|managed-settings|(^|[^[:alnum:]_.-])\\.claude(/|${T})|/etc/[^/[:space:]\"']*[*?[]|/usr/local/(bin/)?[^/[:space:]\"']*[*?[]|ld\\.so\\.preload)"
+# Writing: a writing tool as a command word, or a redirection to a file
+# (not >&2, not /dev/null).
+WRITES="(${B}${WRITE_VERBS}[[:space:]]|(^|[^0-9&>])[0-9]*>>?[[:space:]]*[^&[:space:]])"
 
 # A remote rsync target: user@host:, host:/path, or rsync:/ (the normalisation
 # above has already collapsed "rsync://" to "rsync:/").
@@ -165,7 +178,6 @@ DOCKER_HOSTY="(--privileged|--pid[= ]host|--net(work)?[= ]host|--ipc[= ]host|--u
 # starts a container binding /boot is covered by the host-level-access rule.
 FLASH_TOUCH="(>>?[[:space:]]*${Q}${FLASH}|${B}${WRITE_VERBS}[[:space:]]+[^;&|]*${Q}${FLASH}|${B}plugin[[:space:]]+(install|remove|update)${T})"
 ask_rules=(
-  "${PROTECTED_LABEL}|(>>?[[:space:]]*|${B}${WRITE_VERBS}[[:space:]]+[^;&|]*)[^[:space:];&|<>]*${PROTECTED}"
   "downloads a program from the internet and runs it right away, unseen. Approve only if you know and trust the source|((curl|wget)[^|;&]*\|[[:space:]]*(sudo[[:space:]]+)?${SH}${T}|${SH}[[:space:]]+-c[[:space:]]+${Q}\\\$\((curl|wget)|<\((curl|wget))"
   "runs code hidden in encoded form, so nobody can read what it does first. Deny it unless you know exactly where it came from|base64[[:space:]]+(-d|--decode)[^|;&]*\|[[:space:]]*(sudo[[:space:]]+)?${SH}${T}"
   "connects to another computer, the internet or a network share, possibly one on this server. Check where it connects and what it sends or writes there: data could leave the server, or files could be written past this container's protections|(${NET_CALL}|${B}${RSYNC_REMOTE})"
@@ -176,6 +188,12 @@ ask_rules=(
   "controls an Unraid service from here. A service started this way can keep this container's restrictions, such as a read-only flash drive; better use the Unraid GUI|${INVOKE}(etc/rc\.d/rc\.[^[:space:]]+|service|systemctl|rc\.[[:alnum:].-]+)${T}"
   "hands work to a host service that runs it outside this container (cron, at, or emcmd for the Unraid web interface). That work is not bound by this container's protections, such as a read-only flash drive|(${INVOKE}(crontab([[:space:]]+-u[[:space:]]+[^-[:space:]][^[:space:]]*)?([[:space:]]+(-[^lu[:space:]]|-l[^[:space:]]|[^-[:space:]]|-${T})|[[:space:]]*([;&|<>)\"']|$))|at[[:space:]]+(-|now|noon|midnight|teatime|tomorrow|next|[0-9]{1,2}(:[0-9]{2}|[[:space:]]*[ap]m))|batch([[:space:]]+-|[[:space:]]*([;&|<>)\"']|$))|emcmd${T})|(>>?[[:space:]]*|${B}${WRITE_VERBS}[[:space:]]+[^;&|]*)${Q}/(etc/cron|var/spool/cron))"
 )
+
+# First: the audit log's and the guard's own files.
+if printf '%s\n' "$norm" | grep -Eq -- "$PROTECTED" \
+   && printf '%s\n' "$norm" | sed -E 's#[0-9]*>>?[[:space:]]*/dev/null##g' | grep -Eq -- "$WRITES"; then
+  ask "$PROTECTED_LABEL"
+fi
 
 for rule in "${ask_rules[@]}"; do
   label=${rule%%|*}

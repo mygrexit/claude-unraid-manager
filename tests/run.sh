@@ -16,7 +16,7 @@ for cmd in socat flock perl python3 tmux jq logger; do
 done
 TMP=$(mktemp -d)
 export CLAUDE_AUDIT_STATE="$TMP/audit-state"
-export CLAUDE_AUDIT_OFF="$TMP/audit-off" AUDIT_OFF_FILE="$TMP/audit-off"
+export CLAUDE_AUDIT_ENVIRON="$TMP/environ"; : > "$TMP/environ"; unset AUDIT_LOG
 # Background servers of the audit tests, if a test stops early.
 BG_PIDS=()
 trap 'stop_scan_server 2>/dev/null || true; kill "${BG_PIDS[@]}" 2>/dev/null || true; rm -rf "$TMP"' EXIT
@@ -195,9 +195,7 @@ expect_contains "$TMP/CLAUDE.md" "**Shares:** appdata, media"
 expect_contains "$TMP/CLAUDE.md" "### Asking for permission"
 expect_not_contains "$TMP/CLAUDE.md" "## Language"
 expect_not_contains "$TMP/CLAUDE.md" "## Audit log: off"
-: > "$TMP/audit-off"
-CLAUDE_LANG=German run_generator
-rm -f "$TMP/audit-off"
+AUDIT_LOG=false CLAUDE_LANG=German run_generator
 expect_contains "$TMP/CLAUDE.md" "Respond in German, and write the descriptions in permission prompts in it too."
 expect_contains "$TMP/CLAUDE.md" "## Audit log: off"
 run_generator
@@ -904,6 +902,18 @@ expect_allowed 'jq .hooks /etc/claude-code/managed-settings.json'
 expect_allowed 'ls -l /usr/local/bin/claude-audit'
 expect_allowed 'echo hi > /tmp/settings.json'
 expect_ask 'touch /etc/claude-code/audit-off' "$P"
+# Detours found in the live test: the name anywhere next to a write counts.
+expect_ask 'cd /etc && touch claude-code/audit-off' "$P"
+# shellcheck disable=SC2016  # the command text itself
+expect_ask 'f=/etc/claude-code/audit-off; touch $f' "$P"
+expect_ask 'touch /etc/claude*/audit-off' "$P"
+expect_ask 'cd /usr/local/bin && rm claude-audit' "$P"
+expect_ask 'cd /etc && echo {} > claude-code/managed-settings.json' "$P"
+expect_ask 'cd ~/.claude && sed -i s/a/b/ settings.json' "$P"
+expect_ask 'echo /tmp/x.so > /etc/ld.so.preload' "$P"
+expect_allowed 'cat /etc/claude-code/managed-settings.json 2>/dev/null'
+expect_allowed 'ls -l /usr/local/bin/claude-audit >&2'
+expect_allowed 'grep claude-audit /var/log/syslog'
 # The file tools: the resolved target path decides.
 guard_file() {
   jq -cn --arg t "$1" --arg p "$2" '{tool_name:$t,cwd:"/root",tool_input:(if $t == "NotebookEdit" then {notebook_path:$p} else {file_path:$p,content:"x"} end)}' \
@@ -1007,6 +1017,9 @@ AUDIT_SHARED_STATE="$AU/shared"
 audit_line '{"session_id":"s","hook_event_name":"PreToolUse","permission_mode":"default","tool_name":"Bash","tool_use_id":"toolu_AAAABBBB","tool_input":{"command":"docker stop plex"}}'
 audit_line '{"session_id":"s","hook_event_name":"PermissionRequest","permission_mode":"default","tool_name":"Bash","tool_input":{"command":"docker stop plex"}}'
 expect_audit "prompt gets the call id" "asks-user Bash session=s call=AAAABBBB mode=manual :: docker stop plex"
+audit_line '{"session_id":"s","hook_event_name":"PreToolUse","permission_mode":"default","tool_name":"Edit","tool_use_id":"toolu_EEEEFFFF","tool_input":{"file_path":"/w/a.json","old_string":"a","new_string":"b"}}'
+audit_line '{"session_id":"s","hook_event_name":"PermissionRequest","permission_mode":"default","tool_name":"Edit","tool_input":{"file_path":"/w/a.json","old_string":"a","new_string":"b","replace_all":false}}'
+expect_audit "Edit prompt gets the call id (extra fields in the prompt's copy)" "asks-user Edit session=s call=EEEEFFFF"
 # One outcome per call: PostToolUse and PostToolUseFailure can both fire for a failure.
 audit_line '{"session_id":"s","hook_event_name":"PostToolUseFailure","tool_name":"Bash","tool_use_id":"toolu_CCCC","error":"Exit code 2","tool_input":{"command":"false"}}'
 expect_audit "first outcome" "failed Bash session=s call=olu_CCCC exit=2"
@@ -1050,12 +1063,18 @@ if [ "$AUDIT_RC" = 0 ] && [ "$ms" -lt 2000 ] && [[ "$l" == *"chars]… "*"EOF" ]
 audit_line "$pre"',"tool_name":"Bash","tool_input":{"command":"echo '"$(printf '😀%.0s' $(seq 2000))"' ; rm -rf /mnt/user/important","description":"'"$(printf '🙂%.0s' $(seq 300))"'"}}'
 if [ "$(printf '%s' "$l" | LC_ALL=C wc -c)" -lt 3900 ] && [[ "$l" == *"; rm -rf /mnt/user/important why="* ]]; then pass "audit: multi-byte line under 3900 bytes, end kept"; else fail "audit: multi-byte: $(printf '%s' "$l" | LC_ALL=C wc -c) bytes"; fi
 echo "audit: switched off in the container settings"
-: > "$TMP/audit-off"
+# Only the main process's environment counts (the container settings), not
+# the hook's own, which a settings file's `env` can set.
+AUDIT_LOG=false audit_line "$pre"',"tool_name":"Bash","tool_input":{"command":"ls"}}'
+expect_audit "AUDIT_LOG in the hook's own environment is ignored" "wants Bash"
+printf 'PATH=/bin\0AUDIT_LOG=false\0HOME=/root\0' > "$TMP/environ"
 audit_line "$pre"',"tool_name":"Bash","tool_input":{"command":"ls"}}'
 if [ -z "$l" ] && [ "$AUDIT_RC" = 0 ]; then pass "audit: switched off, nothing written, exit 0"; else fail "audit off: rc $AUDIT_RC $l"; fi
 audit_line "$pre"',"tool_name":"Bash","tool_input":{"command":"wipefs -a /dev/sdb"}}' --guard blocked wipefs
 if [ -z "$l" ]; then pass "audit: switched off, no guard line either"; else fail "audit off, guard line: $l"; fi
-rm -f "$TMP/audit-off"
+audit_line '{"hook_event_name":"ConfigChange","source":"container","file_path":"audit log switched off"}' --notice
+expect_audit "notice written while off" "config - session=- source=container :: audit log switched off"
+: > "$TMP/environ"
 echo "audit: failure handling"
 audit_line 'not json'
 if [ "$AUDIT_RC" = 1 ] && [[ "$l" == *"unreadable - :: hook input was not valid JSON (8 characters)"* ]]; then pass "audit: unparsable input logged as such, exit 1 (blocks before a tool call)"; else fail "audit: unparsable: rc $AUDIT_RC $l"; fi
@@ -1132,6 +1151,34 @@ gsw() { printf 'claude-audit %s\n' "$1" | env AUDIT_STATE="$GA/sw" AUDIT_SYSLOG_
 out="$(gsw first)
 $(gsw second)"
 if [ "$(printf '%s\n' "$out" | grep -c 'could not write to the host syslog')" = 1 ] && [[ "$out" == *" second"* ]]; then pass "guardian-audit: no syslog, said once, line kept in the log"; else fail "no syslog: $out"; fi
+
+echo "audit: guardian-watch (audit and guard files compared with the image)"
+GW="$TMP/watch"
+for r in a b; do
+  mkdir -p "$GW/$r/etc/claude-code" "$GW/$r/usr/local/bin" "$GW/$r/usr/bin" "$GW/$r/usr/lib/x86_64-linux-gnu"
+  echo '{}' > "$GW/$r/etc/claude-code/managed-settings.json"
+  echo audit > "$GW/$r/usr/local/bin/claude-audit"
+  echo jq > "$GW/$r/usr/bin/jq"
+  echo lib > "$GW/$r/usr/lib/x86_64-linux-gnu/libjq.so.1"
+done
+touch -d @1000000000 "$GW"/*/etc/claude-code/* "$GW"/*/usr/local/bin/* "$GW"/*/usr/bin/* "$GW"/*/usr/lib/x86_64-linux-gnu/*
+out=$(bash "$ROOT/guardian-watch" --compare "$GW/a" "$GW/b")
+if [ -z "$out" ]; then pass "guardian-watch: identical trees, nothing reported"; else fail "guardian-watch identical: $out"; fi
+echo '{"x":1}' > "$GW/b/etc/claude-code/managed-settings.json"; touch -d @1000000000 "$GW/b/etc/claude-code/managed-settings.json"
+: > "$GW/b/etc/claude-code/audit-off"; : > "$GW/b/usr/local/bin/jq"; : > "$GW/b/usr/bin/newtool"; rm "$GW/b/usr/bin/jq"
+echo bad > "$GW/b/usr/lib/x86_64-linux-gnu/libjq.so.1"; touch -d @1000000000 "$GW/b/usr/lib/x86_64-linux-gnu/libjq.so.1"
+out=$(bash "$ROOT/guardian-watch" --compare "$GW/a" "$GW/b")
+want='added etc/claude-code/audit-off
+added usr/local/bin/jq
+changed etc/claude-code/managed-settings.json
+removed usr/bin/jq'
+if [ "$out" = "$want" ]; then pass "guardian-watch: changed (same size and time too), removed and added files reported; a new file in /usr/bin is not"; else fail "guardian-watch differences: $out"; fi
+# The library has the same size and time, only its content differs: it is not
+# hashed (only /etc/claude-code and the two hooks are), so it is not seen.
+# The guardian's own lines skip the rate limit (a flood may have used it up).
+mkdir -p "$GA/rl2"; echo "$(( $(date +%s%3N) + 60000 )) 0 0 0" > "$GA/rl2/bucket"
+out=$(printf 'claude-audit changed - x\n' | env AUDIT_STATE="$GA/rl2" AUDIT_SYSLOG_SOCKET= GUARDIAN_AUDIT_UNLIMITED=1 bash "$ROOT/guardian-audit" 2>&1)
+if [[ "$out" == *"changed - x"* ]]; then pass "guardian-audit: the guardian's own line gets through an empty budget"; else fail "unlimited: $out"; fi
 
 echo "audit: hook registration"
 if [ "$(jq -S .hooks "$ROOT/settings.json")" = "$(jq -S .hooks "$ROOT/managed-settings.json")" ]; then pass "managed-settings.json and settings.json register the same hooks"; else fail "hooks differ between managed-settings.json and settings.json"; fi

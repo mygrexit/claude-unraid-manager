@@ -26,7 +26,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: shellcheck
-        run: shellcheck -x -s bash entrypoint.sh generate-claude-md.sh host boot-mode docker-mode logs claude-guard claude-audit claude-session claude-settings-merge claude-login host-status guardian guardian-scan guardian-audit healthcheck docker-env docker-wrapper bashrc host-scan.sh tests/run.sh tests/proxy-acceptance.sh
+        run: shellcheck -x -s bash entrypoint.sh generate-claude-md.sh host boot-mode docker-mode logs claude-guard claude-audit claude-session claude-settings-merge claude-login host-status guardian guardian-scan guardian-audit guardian-watch healthcheck docker-env docker-wrapper bashrc host-scan.sh tests/run.sh tests/proxy-acceptance.sh
 
       # socat serves the guardian's scan socket in the tests, as in the image.
       - name: Test dependencies
@@ -92,7 +92,7 @@ jobs:
           docker run --rm claude-unraid-manager:smoke bash -c 'logs; test $? -eq 64'
           docker run --rm claude-unraid-manager:smoke bash -c 'claude-login --status | grep -q "not logged in"'
           # The guardian runs this image with `guardian`: the filter binary, socat, setpriv, flock, nsenter, logger (audit to the host syslog).
-          docker run --rm claude-unraid-manager:smoke bash -c 'for c in nsenter setpriv flock socat socket-proxy mountpoint timeout logger jq readlink; do command -v "$c" >/dev/null || exit 1; done && test -r /usr/local/share/claude-unraid-manager/host-scan.sh && host-status; test $? -eq 69'
+          docker run --rm claude-unraid-manager:smoke bash -c 'for c in nsenter setpriv flock socat socket-proxy mountpoint timeout logger jq readlink curl join awk sha256sum paste; do command -v "$c" >/dev/null || exit 1; done && test -r /usr/local/share/claude-unraid-manager/host-scan.sh && host-status; test $? -eq 69'
           # No /host/boot in CI: the guard stays silent on a flash-drive write (the kernel refuses it at runtime).
           docker run --rm claude-unraid-manager:smoke bash -c 'out=$(echo "{\"tool_input\":{\"command\":\"host sh -c \\\"echo x > /boot/config/go\\\"\"}}" | claude-guard); test $? -eq 0 && test -z "$out"'
           # With a read-write /host/boot (fixture mountinfo) the same command must ask, proving the mountinfo check works inside the image.

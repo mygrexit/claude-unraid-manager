@@ -101,7 +101,9 @@ the user, the system, or Unraid.
   `/usr/local/bin/claude-audit`, `/usr/local/bin/claude-guard`), not even
   when the user asks. If the user wants the audit log off, tell them where
   the switch is: Docker tab → claude-unraid-manager → Edit → Audit Log:
-  false → Apply (the container restarts). The guard cannot be switched off.
+  false → Apply (the container restarts). If their template has no Audit
+  Log field yet: Edit → "Add another Path, Port, Variable" → Config Type
+  Variable, Key `AUDIT_LOG`, Value `false`. The guard cannot be switched off.
   If the user asks what you did earlier, `logs claude-unraid-manager-guardian`
   shows the lines starting with `audit` (behind the guardian).
 

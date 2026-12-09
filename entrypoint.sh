@@ -97,18 +97,22 @@ if [ "$DOCKER_MODE" = full ]; then
 fi
 
 # ── Audit log switch (template: Audit Log) ───────────────────────────────────
-# On unless set to false. Off: claude-audit writes nothing while
-# /etc/claude-code/audit-off exists. Each start with the switch off says so in
-# the audit log first (guardian log and syslog, when the guardian is up), so a
-# gap in the log has a visible reason. On: a leftover switch file goes.
+# On unless set to false. claude-audit reads the switch from this process's
+# environment (/proc/1/environ via tini), which only the container settings
+# set. Every start says in the audit log whether it is on or off (guardian log
+# and syslog, when the guardian is up), and a stop says so too, so a gap in
+# the log has a visible reason.
+audit_notice() {
+  jq -cn --arg t "$1" '{hook_event_name: "ConfigChange", source: "container", file_path: $t}' \
+    | claude-audit --notice >/dev/null 2>&1 || true
+}
 case "${AUDIT_LOG:-true}" in
   false|False|FALSE|no|off|0)
-    printf '%s' '{"hook_event_name":"ConfigChange","source":"container_settings","file_path":"audit log switched off (Audit Log = false in the container settings); tool calls are not logged until it is set to true"}' \
-      | claude-audit >/dev/null 2>&1 || true
-    : > /etc/claude-code/audit-off
+    audit_notice "audit log switched off (Audit Log = false in the container settings); tool calls are not logged until it is set to true"
     echo "Audit log: off (Audit Log = false in the container settings)." ;;
   *)
-    rm -f /etc/claude-code/audit-off ;;
+    audit_notice "audit log on (container start)"
+    echo "Audit log: on." ;;
 esac
 
 # ── Generate / refresh CLAUDE.md ─────────────────────────────────────────────
@@ -174,6 +178,7 @@ fi
 # Keep the container alive without burning CPU. On stop, end the tmux server
 # first so Claude shuts down cleanly instead of being killed with the container.
 shutdown() {
+  audit_notice "container stopping"
   tmux kill-server 2>/dev/null || true
   exit 0
 }

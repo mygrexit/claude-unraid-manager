@@ -30,12 +30,13 @@ MARKER_CUSTOM="## Custom"
 cp "$BASE" "$DEST"
 
 # ── Audit log switched off in the container settings ─────────────────────────
-if [ -e "${AUDIT_OFF_FILE:-/etc/claude-code/audit-off}" ]; then
+case "${AUDIT_LOG:-true}" in false|False|FALSE|no|off|0) audit_off=1 ;; *) audit_off=0 ;; esac
+if [ "$audit_off" = 1 ]; then
   cat >> "$DEST" <<'EOF'
 
 ## Audit log: off
 
-The user switched the audit log off in the container settings (Audit Log = false). Your tool calls are not logged now. If the user wants it back: Docker tab → claude-unraid-manager → Edit → Audit Log: true → Apply.
+The user switched the audit log off in the container settings (Audit Log = false). Your tool calls are not logged now. If the user wants it back: Docker tab → claude-unraid-manager → Edit → Audit Log: true (or remove the AUDIT_LOG variable) → Apply.
 
 EOF
 fi

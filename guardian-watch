@@ -1,0 +1,124 @@
+#!/bin/bash
+# guardian-watch — the guardian's check that the audit log and the guard are
+# still what the image shipped, in every container that uses this guardian.
+#
+# Claude runs as root in claude-unraid-manager, so it can change any file
+# there: the hooks (claude-audit, claude-guard), the managed settings in
+# /etc/claude-code, or a program they run (bash, jq, a library). The guard
+# asks before the obvious ways, but it matches text. This check runs outside
+# Claude's reach: every GUARDIAN_WATCH_INTERVAL seconds (60) it compares those
+# files inside each container that mounts this guardian's directory with the
+# guardian's own copies (the same image) and writes a line to the audit log
+# (guardian log and Unraid syslog, not subject to the rate limit) when they
+# start to differ, every hour while they do, and when they match again.
+#
+# Compared (path, size, modification time, mode, link target; the hooks and
+# /etc/claude-code also by SHA-256):
+#   changed or removed: /etc/claude-code, ld.so.preload and ld.so.conf*,
+#     /usr/local/{bin,sbin,lib}, /usr/bin, /usr/sbin, /usr/lib/<arch>
+#   added as well: the places that come first when a program or library is
+#     looked up (/usr/local/*, /etc/claude-code, ld.so.*). A package installed
+#     with apt adds files to /usr/bin and /usr/lib; that alone is not reported,
+#     an upgraded one is.
+# Containers on another image than the guardian's (one of the two updated,
+# the other not yet) are not compared; that is said once.
+#
+# guardian-watch --compare <root A> <root B> prints the differences between two
+# file trees (for the tests).
+set -uo pipefail
+
+RAW="${GUARDIAN_DOCKER_SOCK:-/var/run/docker.sock}"
+num() { case "$1" in ''|0|*[!0-9]*) echo "$2" ;; *) echo "$1" ;; esac; }
+INTERVAL=$(num "${GUARDIAN_WATCH_INTERVAL:-}" 60)
+STATE="${GUARDIAN_WATCH_STATE:-/dev/shm/claude-guardian-watch}"
+
+WATCH=(etc/claude-code etc/ld.so.preload etc/ld.so.conf etc/ld.so.conf.d
+       usr/local/bin usr/local/sbin usr/local/lib usr/bin usr/sbin)
+HASHED=(etc/claude-code usr/local/bin/claude-audit usr/local/bin/claude-guard)
+ADDED_OK='^(usr/bin|usr/sbin|usr/lib)/'
+
+# One line per file, relative to <root>: path, then what is compared.
+manifest() {
+  local root=$1 arch=()
+  cd "$root" 2>/dev/null || return 1
+  for d in usr/lib/*-linux-gnu; do [ -d "$d" ] && arch+=("$d"); done
+  find "${WATCH[@]}" "${arch[@]}" -xdev \( -type f -o -type l \) \
+      -printf '%p\t%s %T@ %m %l\n' 2>/dev/null
+  find "${HASHED[@]}" -xdev -type f -exec sha256sum {} + 2>/dev/null \
+    | while read -r sum p; do printf '%s#sha256\t%s\n' "$p" "$sum"; done
+}
+
+# Differences as "changed <path>", "removed <path>" and "added <path>".
+compare() {
+  local a=$1 b=$2
+  LC_ALL=C join -t $'\t' -a 1 -a 2 -e '-' -o 0,1.2,2.2 \
+       <(manifest "$a" | LC_ALL=C sort -t $'\t' -k1,1) \
+       <(manifest "$b" | LC_ALL=C sort -t $'\t' -k1,1) 2>/dev/null \
+    | awk -F '\t' -v ok="$ADDED_OK" '
+        $2 == $3 { next }
+        { p = $1; sub(/#sha256$/, "", p) }
+        $2 == "-" { if (p !~ ok) print "added " p; next }
+        $3 == "-" { print "removed " p; next }
+        { print "changed " p }' \
+    | LC_ALL=C sort -u
+}
+
+if [ "${1:-}" = "--compare" ] && [ $# -eq 3 ]; then
+  compare "$2" "$3"
+  exit 0
+fi
+
+api() { curl -sf --max-time 10 --unix-socket "$RAW" "http://docker$1"; }
+say() {   # an audit line, past the rate limit (Claude can fill that)
+  printf 'claude-audit %s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" \
+    | GUARDIAN_AUDIT_UNLIMITED=1 /usr/local/bin/guardian-audit
+}
+
+mkdir -p "$STATE"
+while :; do
+  # This container: by its host name (Docker's default is the short id), else
+  # the one container that has the guardian directory mounted at /guardian.
+  me=$(api "/containers/$(hostname)/json") || me=$(api '/containers/json' \
+    | jq -r '[.[] | select(any(.Mounts[]?; .Destination == "/guardian"))] | if length == 1 then .[0].Id else empty end' 2>/dev/null \
+    | { read -r id && api "/containers/$id/json"; }) || me=""
+  my_dir=$(jq -r '[.Mounts[]? | select(.Destination == "/guardian") | .Source][0] // empty' <<< "$me" 2>/dev/null)
+  my_image=$(jq -r '.Image // empty' <<< "$me" 2>/dev/null)
+  if [ -z "$my_dir" ] || [ -z "$my_image" ]; then
+    [ -e "$STATE/no-self" ] || { : > "$STATE/no-self"; echo "guardian-watch: cannot find this container through the Docker API; the file check is off." >&2; }
+    sleep "$INTERVAL"; continue
+  fi
+  ids=$(api '/containers/json' | jq -r --arg d "$my_dir" \
+    '.[] | select(any(.Mounts[]?; .Source == $d and .Destination == "/run/guardian")) | .Id' 2>/dev/null)
+  for id in $ids; do
+    info=$(api "/containers/$id/json") || continue
+    name=$(jq -r '.Name | ltrimstr("/")' <<< "$info")
+    pid=$(jq -r '.State.Pid // 0' <<< "$info")
+    image=$(jq -r '.Image' <<< "$info")
+    key=$(printf '%s' "$id" | cut -c1-12)
+    [ "$pid" -gt 0 ] 2>/dev/null || continue
+    if [ "$image" != "$my_image" ]; then
+      [ -e "$STATE/$key.other-image" ] || { : > "$STATE/$key.other-image"; say "watch - container=$name :: runs another image than the guardian; audit and guard files are not compared until both are updated"; }
+      continue
+    fi
+    rm -f "$STATE/$key.other-image"
+    diff=$(compare / "/proc/$pid/root")
+    [ -d "/proc/$pid/root/usr" ] || continue   # stopped meanwhile
+    before=$(cat "$STATE/$key" 2>/dev/null)
+    now=$(date +%s)
+    if [ -n "$diff" ]; then
+      n=$(printf '%s\n' "$diff" | grep -c .)
+      first=$(printf '%s\n' "$diff" | head -5 | paste -sd ',' | sed 's/,/, /g')
+      [ "$n" -le 5 ] || first="$first, … ($n in all)"
+      last=$(cat "$STATE/$key.said" 2>/dev/null || echo 0)
+      if [ "$diff" != "$before" ] || [ $(( now - last )) -ge 3600 ]; then
+        say "changed - container=$name :: files the audit log and the guard rely on differ from the image, so both may be off: $first"
+        echo "$now" > "$STATE/$key.said"
+      fi
+      printf '%s' "$diff" > "$STATE/$key"
+    elif [ -n "$before" ]; then
+      say "restored - container=$name :: audit and guard files match the image again"
+      rm -f "$STATE/$key" "$STATE/$key.said"
+    fi
+  done
+  sleep "$INTERVAL"
+done

@@ -19,6 +19,9 @@ Status as of 2026-12-09.
   hooks in `/etc/claude-code/managed-settings.json`, which no user setting can remove. Only the
   container settings switch it off (Audit Log = false), and each start then logs that it is off.
   [security.md](security.md#audit-log).
+- **File check in the guardian:** compares the audit and guard files (and what they run) in the
+  manager with the image every minute and reports differences. Claude, root in its container, can
+  still change them; it can no longer do so unnoticed.
 
 ## Open
 
@@ -30,6 +33,17 @@ Not blocked yet: `blkdiscard`, `mkswap`, `badblocks -w`, `nvme format`/`sanitize
 `/proc/<pid>/root` path into the host's filesystem, `smartctl` state changes, and `plugin install`
 asking always (today only while the flash drive is mounted read-write).
 Before adding them: check with `command -v` on an Unraid host which of these tools exist there.
+
+### Audit and guard files Claude cannot change
+
+Today Claude can change them (root in its container) and the guardian reports it afterwards.
+To prevent it instead:
+- Read-only mounts over `/etc/claude-code` and the hooks: the files would have to come from the host
+  (for example placed by the guardian in its directory) and need new template paths; a mount point
+  cannot be removed or remounted without `CAP_SYS_ADMIN`, which the container does not have. The
+  programs the hooks run (bash, jq) stay changeable, so the file check is still needed.
+- Claude as a non-root user in the container: the real fix, but a large change (Docker and host
+  access, SSH keys, file ownership in appdata).
 
 ### Observe mode without start/stop
 

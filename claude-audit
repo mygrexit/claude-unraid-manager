@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/bin/bash -p
 # claude-audit — hook for every Claude Code tool call: one line per event in
 # the audit log, so that the user can see afterwards what Claude did.
 #
@@ -43,41 +43,50 @@
 # (also when the hook input was unreadable). PreToolUse registers it with
 # onFailure "block": no record, no tool call.
 #
-# Switched off (template setting Audit Log = false): the entrypoint creates
-# /etc/claude-code/audit-off at start, and this hook then writes nothing,
-# for the guard's decisions neither. The file is in the path the guard asks
-# about, and every start with the switch off logs that it is off.
+# Switched off (template setting Audit Log = false): AUDIT_LOG=false in the
+# environment of the container's main process (/proc/1/environ), which only
+# the container settings set; not the hook's own environment, which a
+# settings file's `env` can change. Then this hook writes nothing, the
+# guard's decisions neither. The entrypoint logs at every start whether it is
+# on or off (claude-audit --notice, which writes either way).
+# `bash -p`: BASH_ENV and functions from the environment are ignored, so a
+# settings file's `env` cannot run code before this script.
 #
 # Tests: CLAUDE_AUDIT_SINK replaces the Docker log, CLAUDE_AUDIT_SOCK the
-# guardian's socket, CLAUDE_AUDIT_STATE the state directory, CLAUDE_AUDIT_OFF
-# the switch file. Installed (the image) both are fixed, and so is PATH:
+# guardian's socket, CLAUDE_AUDIT_STATE the state directory,
+# CLAUDE_AUDIT_ENVIRON the main process's environment. Installed (the image) both are fixed, and so is PATH:
 # Claude Code passes the `env` of every settings file to hooks, and a line in
 # a project's settings must not be able to send the log elsewhere.
 set -uo pipefail
 
 guard_decision=""
 guard_reason=""
+notice=0
 if [ "${1:-}" = "--guard" ]; then
   guard_decision=${2:-}
   guard_reason=${3:-}
+elif [ "${1:-}" = "--notice" ]; then
+  notice=1
 fi
 
 if [ "$(readlink -f "$0")" = /usr/local/bin/claude-audit ]; then
   SINK=/proc/1/fd/1
   SOCK=/run/guardian/audit.sock
   STATE=/dev/shm/claude-audit
-  OFF=/etc/claude-code/audit-off
-  PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+  ENVIRON=/proc/1/environ
+  # Not /usr/local first: a program placed there must not stand in for jq.
+  PATH=/usr/sbin:/usr/bin:/sbin:/bin
   unset LD_PRELOAD LD_LIBRARY_PATH
 else
   SINK="${CLAUDE_AUDIT_SINK:-/proc/1/fd/1}"
   SOCK="${CLAUDE_AUDIT_SOCK:-/run/guardian/audit.sock}"
   STATE="${CLAUDE_AUDIT_STATE:-/dev/shm/claude-audit-$(id -u)}"
-  OFF="${CLAUDE_AUDIT_OFF:-/etc/claude-code/audit-off}"
+  ENVIRON="${CLAUDE_AUDIT_ENVIRON:-/proc/1/environ}"
 fi
-if [ -e "$OFF" ]; then
-  cat > /dev/null
-  exit 0
+if [ "$notice" = 0 ]; then
+  case "$(tr '\0' '\n' < "$ENVIRON" 2>/dev/null | sed -n 's/^AUDIT_LOG=//p' | tail -n 1)" in
+    false|False|FALSE|no|off|0) cat > /dev/null; exit 0 ;;
+  esac
 fi
 # Remote Control is connected while Claude Code sets this (v2.1.199+).
 RC=${CLAUDE_CODE_BRIDGE_SESSION_ID:+1}
@@ -202,7 +211,10 @@ read -r -d '' FORMAT <<'JQ'
   #   PostToolUseFailure) and a guard decision (in case the guard runs twice)
   | . as $line
   | (if ($ev == "PreToolUse" and $guard == "") or $ev == "PermissionRequest" then
-       ($input_tool_input | tojson) as $j
+       # What names the call (Claude Code may add fields to the prompt's copy
+       # of the input, e.g. for Edit), else the whole input.
+       ($input_tool_input | (.command? // .file_path? // .notebook_path? // .url? // .query? // .pattern?)
+        // . | tojson) as $j
        | [$input_session, $tool, ($j | length), $j[0:200], $j[-200:]] | tojson
      else "-" end),
     (($input_call | gsub("[^A-Za-z0-9_-]"; "")) as $c

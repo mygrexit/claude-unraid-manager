@@ -89,9 +89,13 @@ children+=($!)
 # line and answers nothing. Its stderr is this container's log.
 socat -t 5 "UNIX-LISTEN:$DIR/audit.sock,fork,max-children=16,mode=0600,unlink-early" EXEC:/usr/local/bin/guardian-audit &
 children+=($!)
+# Compares the audit and guard files in the containers that use this guardian
+# with the image (guardian-watch).
+GUARDIAN_DOCKER_SOCK="$RAW" /usr/local/bin/guardian-watch &
+children+=($!)
 
 echo $$ > "$PIDFILE"
-echo "guardian: Docker API filtered at $DIR/docker.sock, host scan at $DIR/scan.sock, audit log at $DIR/audit.sock"
+echo "guardian: Docker API filtered at $DIR/docker.sock, host scan at $DIR/scan.sock, audit log at $DIR/audit.sock, audit and guard files checked every ${GUARDIAN_WATCH_INTERVAL:-60} s"
 echo "guardian: allowed GET  $ALLOW_GET"
 echo "guardian: allowed HEAD $ALLOW_HEAD"
 echo "guardian: allowed POST $ALLOW_POST"

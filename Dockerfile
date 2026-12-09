@@ -50,12 +50,12 @@ COPY settings.json         /usr/local/share/claude-unraid-manager/settings.json
 # settings.json, for a login whose organisation replaces this file.
 COPY managed-settings.json /etc/claude-code/managed-settings.json
 COPY docker-wrapper /usr/local/bin/docker
-COPY entrypoint.sh generate-claude-md.sh host boot-mode docker-mode docker-env logs claude-guard claude-audit claude-session claude-settings-merge claude-login host-status guardian guardian-scan guardian-audit healthcheck /usr/local/bin/
+COPY entrypoint.sh generate-claude-md.sh host boot-mode docker-mode docker-env logs claude-guard claude-audit claude-session claude-settings-merge claude-login host-status guardian guardian-scan guardian-audit guardian-watch healthcheck /usr/local/bin/
 RUN chmod +x /usr/local/bin/docker /usr/local/bin/entrypoint.sh /usr/local/bin/generate-claude-md.sh \
              /usr/local/bin/host /usr/local/bin/boot-mode /usr/local/bin/docker-mode /usr/local/bin/logs /usr/local/bin/claude-guard /usr/local/bin/claude-audit \
              /usr/local/bin/claude-session /usr/local/bin/claude-settings-merge \
              /usr/local/bin/claude-login /usr/local/bin/host-status \
-             /usr/local/bin/guardian /usr/local/bin/guardian-scan /usr/local/bin/guardian-audit /usr/local/bin/healthcheck
+             /usr/local/bin/guardian /usr/local/bin/guardian-scan /usr/local/bin/guardian-audit /usr/local/bin/guardian-watch /usr/local/bin/healthcheck
 
 # IS_SANDBOX is deliberately not set: it only serves to allow
 # --dangerously-skip-permissions as root, which this image does not support.

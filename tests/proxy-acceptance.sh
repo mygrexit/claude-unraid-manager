@@ -107,7 +107,7 @@ echo "guardian"
 template_args "$TPL" "$GUARDIAN" /guardian "$SOCKDIR"
 # Rescan on every request here, so the test can see host-status produce a
 # new scan. The SP_* variables try to widen the filter; they must not work.
-args+=(-e HOST_SCAN_MIN_INTERVAL=0 -e 'SP_ALLOW_DELETE=.*' -e 'SP_ALLOW_POST=.*' -e 'SP_ALLOW_GET_2=.*')
+args+=(-e HOST_SCAN_MIN_INTERVAL=0 -e GUARDIAN_WATCH_INTERVAL=2 -e 'SP_ALLOW_DELETE=.*' -e 'SP_ALLOW_POST=.*' -e 'SP_ALLOW_GET_2=.*')
 echo "guardian: docker ${args[*]} $IMAGE ${post[*]}"
 if ! raw "${args[@]}" "$IMAGE" "${post[@]}" >/dev/null; then
   echo "could not start the guardian"; exit 1
@@ -293,6 +293,14 @@ case "$out" in
   *"wants Bash session=acc call=acc12345 :: docker stop $marker"*"rc=0"*) pass "claude-audit writes to the manager's log" ;;
   *) fail "claude-audit in the manager: $out" ;;
 esac
+# Hooks ignore what a settings file's `env` could put in their way: BASH_ENV
+# (bash -p) and a PATH with a fake program in front.
+# shellcheck disable=SC2016  # expanded in the manager
+out=$(mgr 'printf "exit 0\n" > /tmp/e.sh; printf "%s" "{\"session_id\":\"acc\",\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Bash\",\"tool_use_id\":\"toolu_benv1234\",\"tool_input\":{\"command\":\"bash-env-check\"}}" | BASH_ENV=/tmp/e.sh claude-audit' 2>&1)
+case "$out" in *"wants Bash"*":: bash-env-check"*) pass "claude-audit ignores BASH_ENV" ;; *) fail "claude-audit with BASH_ENV: $out" ;; esac
+# shellcheck disable=SC2016  # expanded in the manager
+out=$(mgr 'mkdir /tmp/f; printf "#!/bin/sh\nexit 1\n" > /tmp/f/grep; chmod +x /tmp/f/grep; printf "%s" "{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"wipefs -a /dev/sdb\"}}" | PATH=/tmp/f:$PATH claude-guard >/dev/null 2>&1; echo "rc=$?"' 2>&1)
+case "$out" in *"rc=2"*) pass "claude-guard ignores a fake grep in PATH" ;; *) fail "claude-guard with a fake PATH: $out" ;; esac
 # The guard, in the image, asks before the managed settings are rewritten.
 # shellcheck disable=SC2016  # expanded in the manager
 out=$(mgr 'printf "%s" "{\"tool_name\":\"Write\",\"cwd\":\"/root\",\"tool_input\":{\"file_path\":\"/etc/claude-code/../claude-code/managed-settings.json\",\"content\":\"{}\"}}" | claude-guard' 2>&1)
@@ -376,7 +384,21 @@ if raw exec "$MGR" grep -q 'through the socket proxy' /workspace/CLAUDE.md 2>/de
 else
   fail "CLAUDE.md not rewritten: $(raw logs "$MGR" 2>&1 | tail -5)"
 fi
-if raw exec "$MGR" test ! -e /etc/claude-code/audit-off; then pass "audit log on by default"; else fail "audit-off file without the switch"; fi
+if raw logs "$MGR" 2>&1 | grep -q '^Audit log: on\.'; then pass "audit log on by default"; else fail "manager log does not say the audit log is on"; fi
+# The guardian compares the audit and guard files in the manager with the image.
+sleep 5
+if raw logs "$GUARDIAN" 2>&1 | grep -q '^audit .* changed - '; then
+  fail "guardian-watch reports an unchanged manager: $(raw logs "$GUARDIAN" 2>&1 | grep -m1 ' changed - ')"
+else
+  pass "guardian-watch: an unchanged manager is not reported"
+fi
+raw exec "$MGR" sh -c 'echo "# changed" >> /usr/local/bin/claude-audit'
+for _ in $(seq 20); do raw logs "$GUARDIAN" 2>&1 | grep -q "changed - container=$MGR" && break; sleep 1; done
+if raw logs "$GUARDIAN" 2>&1 | grep -qE "^audit [0-9-]{10} [0-9:]{8} changed - container=$MGR :: .*changed usr/local/bin/claude-audit"; then
+  pass "guardian-watch reports a changed claude-audit in the manager"
+else
+  fail "guardian-watch did not report the change: $(raw logs "$GUARDIAN" 2>&1 | grep -E 'watch|changed' | tail -3)"
+fi
 raw rm -f "$MGR" >/dev/null
 
 # ── Audit log switched off in the container settings ─────────────────────────
