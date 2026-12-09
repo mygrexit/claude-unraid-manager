@@ -24,6 +24,11 @@ The rules are built into the image. Editing this template cannot widen them. Pri
 **Setup**
 Install it before claude-unraid-manager, with autostart on, and keep it above claude-unraid-manager in the Docker tab so it starts first. Nothing to change in this template.</Overview>
   <Changes>
+### 0.3.0-beta.1 (2026-12-09)
+- Keeps the audit log of claude-unraid-manager: one line for every action Claude takes, in this container's log and in the Unraid syslog.
+- Checks every minute that the files the audit log and the guard rely on are unchanged inside claude-unraid-manager, and logs it when they are not.
+- Update claude-unraid-manager too. While the two run different versions, the file check waits and logs that.
+
 ### 0.2.0-beta.3 (2026-12-09)
 - No environment variable in Extra Parameters any more: the image sets what it needs. The Apps tab flagged it.
 - The description says why the guardian is privileged.
