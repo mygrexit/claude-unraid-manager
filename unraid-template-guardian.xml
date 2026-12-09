@@ -18,11 +18,15 @@
 - Docker: list containers and images, read logs and stats, start, stop, restart. Everything else is refused: inspect (it shows passwords), exec, create, remove, pull and the rest.
 - See the host read-only: system, pools, array, SMART, shares, VMs, plugins, network. Scanned at start and on request, at most once a minute. The scan wakes spun-down disks.
 
-The rules are built into the image. Editing this template cannot widen them. It is privileged only for the host scan; the Docker filter itself runs without any rights. No network.
+The rules are built into the image. Editing this template cannot widen them. Privileged is needed for the host scan only: it enters the host's namespaces to run Unraid's own tools and reads SMART from the disks. The Docker filter itself runs without any rights. No network.
 
 **Setup**
 Install it before claude-unraid-manager, with autostart on, and keep it above claude-unraid-manager in the Docker tab so it starts first. Nothing to change in this template.</Overview>
   <Changes>
+### 0.2.0-beta.3 (2026-12-09)
+- No environment variable in Extra Parameters any more: the image sets what it needs. The Apps tab flagged it.
+- The description says why the guardian is privileged.
+
 ### 0.2.0-beta.2 (2026-12-09)
 - Shorter description. The guardian itself is unchanged.
 
@@ -33,7 +37,7 @@ Install it before claude-unraid-manager, with autostart on, and keep it above cl
   <WebUI/>
   <TemplateURL>https://raw.githubusercontent.com/mygrexit/unraid-templates/main/templates/claude-unraid-manager-guardian.xml</TemplateURL>
   <Icon>https://raw.githubusercontent.com/mygrexit/unraid-templates/main/images/claude-unraid-manager-guardian.png</Icon>
-  <ExtraParams>--pid=host --memory 128m --restart unless-stopped -e TINI_SUBREAPER=1</ExtraParams>
+  <ExtraParams>--pid=host --memory 128m --restart unless-stopped</ExtraParams>
   <PostArgs>/usr/local/bin/guardian</PostArgs>
   <DonateText/>
   <DonateLink/>
