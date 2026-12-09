@@ -29,7 +29,9 @@
 # AUDIT_STATE, AUDIT_SYSLOG_SOCKET (empty: off) and the AUDIT_* rates are
 # for tests; the manager cannot set the guardian's environment.
 # GUARDIAN_AUDIT_UNLIMITED=1: a line from the guardian itself (guardian-watch),
-# not from the socket; it skips the rate limit, which a flood could have used up.
+# not from the socket; it skips the rate limit, which a flood could have used
+# up, and is marked "guardian" (a socket line that says so is marked as not
+# from claude-audit).
 set -uo pipefail
 
 # A path on the host, through /proc/1/root. An absolute symlink there (on
@@ -68,6 +70,11 @@ case "$line" in
   "claude-audit "*) line=${line#claude-audit } ;;
   *) line="(not from claude-audit) $line" ;;
 esac
+if [ "${GUARDIAN_AUDIT_UNLIMITED:-}" = 1 ]; then
+  line="guardian $line"
+else
+  case "$line" in "guardian "*) line="(not from claude-audit) $line" ;; esac
+fi
 
 mkdir -p "$STATE" 2>/dev/null || exit 0
 dropped=0

@@ -32,19 +32,24 @@ num() { case "$1" in ''|0|*[!0-9]*) echo "$2" ;; *) echo "$1" ;; esac; }
 INTERVAL=$(num "${GUARDIAN_WATCH_INTERVAL:-}" 60)
 STATE="${GUARDIAN_WATCH_STATE:-/dev/shm/claude-guardian-watch}"
 
-WATCH=(etc/claude-code etc/ld.so.preload etc/ld.so.conf etc/ld.so.conf.d
-       usr/local/bin usr/local/sbin usr/local/lib usr/bin usr/sbin)
-HASHED=(etc/claude-code usr/local/bin/claude-audit usr/local/bin/claude-guard)
-ADDED_OK='^(usr/bin|usr/sbin|usr/lib)/'
+WATCH=(etc/claude-code etc/ld.so.preload etc/ld.so.conf etc/ld.so.conf.d etc/ld.so.cache
+       usr/local/bin usr/local/sbin usr/local/lib usr/bin usr/sbin usr/lib64)
+HASHED=(etc/claude-code usr/local/bin/claude-audit usr/local/bin/claude-guard usr/local/bin/boot-mode)
+# New files here are no threat on their own (the hooks' PATH starts with
+# /usr/bin; a library is only loaded by its name from the cache).
+ADDED_OK='^(usr/bin|usr/lib)/'
 
 # One line per file, relative to <root>: path, then what is compared.
 manifest() {
   local root=$1 arch=()
   cd "$root" 2>/dev/null || return 1
-  for d in usr/lib/*-linux-gnu; do [ -d "$d" ] && arch+=("$d"); done
+  # The architecture's library directory and the dynamic loader (on arm64 it
+  # sits directly in /usr/lib).
+  for d in usr/lib/*-linux-gnu usr/lib/ld-linux*; do [ -e "$d" ] && arch+=("$d"); done
   find "${WATCH[@]}" "${arch[@]}" -xdev \( -type f -o -type l \) \
       -printf '%p\t%s %T@ %m %l\n' 2>/dev/null
-  find "${HASHED[@]}" -xdev -type f -exec sha256sum {} + 2>/dev/null \
+  # Contents only for small files: a huge (sparse) file must not stall the check.
+  find "${HASHED[@]}" -xdev -type f -size -2048k -exec sha256sum {} + 2>/dev/null \
     | while read -r sum p; do printf '%s#sha256\t%s\n' "$p" "$sum"; done
 }
 
@@ -69,12 +74,13 @@ if [ "${1:-}" = "--compare" ] && [ $# -eq 3 ]; then
 fi
 
 api() { curl -sf --max-time 10 --unix-socket "$RAW" "http://docker$1"; }
-say() {   # an audit line, past the rate limit (Claude can fill that)
+say() {   # an audit line marked "guardian", past the rate limit (Claude can fill that)
   printf 'claude-audit %s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" \
     | GUARDIAN_AUDIT_UNLIMITED=1 /usr/local/bin/guardian-audit
 }
 
 mkdir -p "$STATE"
+echo "guardian-watch: audit and guard files compared with the image every $INTERVAL s" >&2
 while :; do
   # This container: by its host name (Docker's default is the short id), else
   # the one container that has the guardian directory mounted at /guardian.
@@ -101,7 +107,8 @@ while :; do
       continue
     fi
     rm -f "$STATE/$key.other-image"
-    diff=$(compare / "/proc/$pid/root")
+    diff=$(timeout 300 "$0" --compare / "/proc/$pid/root"); rc=$?
+    [ "$rc" -ne 124 ] || diff="the check took longer than 5 minutes"
     [ -d "/proc/$pid/root/usr" ] || continue   # stopped meanwhile
     before=$(cat "$STATE/$key" 2>/dev/null)
     now=$(date +%s)

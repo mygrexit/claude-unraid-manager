@@ -30,7 +30,8 @@ fail() {
 }
 # A command that stops the script under set -e, named in CI.
 if [ -n "${GITHUB_ACTIONS:-}" ]; then
-  trap '[[ $- == *e* ]] && printf "::error title=tests/run.sh::stopped at line %s: %s\n" "$LINENO" "$(printf "%s" "$BASH_COMMAND" | cut -c1-300)"' ERR
+  set -E   # the trap also for commands inside functions
+  trap '[[ $- == *e* ]] && printf "::error title=tests/run.sh::stopped at line %s: %s\n" "$LINENO" "$(printf "%s" "$BASH_COMMAND" | tr "\n" " " | cut -c1-300)"' ERR
 fi
 expect_contains()     { if grep -qF -- "$2" "$1"; then pass "contains: $2"; else fail "missing: $2"; fi; }
 expect_not_contains() { if grep -qF -- "$2" "$1"; then fail "unexpected: $2"; else pass "absent: $2"; fi; }
@@ -911,6 +912,13 @@ expect_ask 'cd /usr/local/bin && rm claude-audit' "$P"
 expect_ask 'cd /etc && echo {} > claude-code/managed-settings.json' "$P"
 expect_ask 'cd ~/.claude && sed -i s/a/b/ settings.json' "$P"
 expect_ask 'echo /tmp/x.so > /etc/ld.so.preload' "$P"
+expect_ask 'echo {} &>/etc/claude-code/managed-settings.json' "$P"
+expect_ask 'echo {} >&/etc/claude-code/managed-settings.json' "$P"
+expect_ask 'unlink /etc/claude-code/managed-settings.json' "$P"
+expect_ask 'link /usr/local/bin/claude-guard /tmp/g' "$P"
+expect_ask 'gzip /etc/claude-code/managed-settings.json' "$P"
+expect_ask 'sort -o /etc/claude-code/managed-settings.json /dev/null' "$P"
+expect_allowed 'cat /etc/claude-code/managed-settings.json &>/dev/null'
 expect_allowed 'cat /etc/claude-code/managed-settings.json 2>/dev/null'
 expect_allowed 'ls -l /usr/local/bin/claude-audit >&2'
 expect_allowed 'grep claude-audit /var/log/syslog'
@@ -1075,6 +1083,15 @@ if [ -z "$l" ]; then pass "audit: switched off, no guard line either"; else fail
 audit_line '{"hook_event_name":"ConfigChange","source":"container","file_path":"audit log switched off"}' --notice
 expect_audit "notice written while off" "config - session=- source=container :: audit log switched off"
 : > "$TMP/environ"
+audit_line "$pre"',"tool_name":"Bash","tool_input":{"command":"rm -rf /data call=? /important"}}'
+expect_audit "the logged command is not changed" ":: rm -rf /data call=? /important"
+mkdir -p "$AU/ro-state"; chmod 500 "$AU/ro-state"
+if [ "$(id -u)" != 0 ]; then
+  l=$(printf '%s' '{"session_id":"s","hook_event_name":"PostToolUse","tool_name":"Bash","tool_use_id":"toolu_rost","tool_input":{"command":"rm -rf /x"},"tool_response":{}}' \
+    | CLAUDE_AUDIT_SINK=/dev/stdout CLAUDE_AUDIT_STATE="$AU/ro-state/s" bash "$ROOT/claude-audit")
+  expect_audit "state not writable: the line is still written" "done Bash session=s call=olu_rost"
+fi
+chmod 700 "$AU/ro-state"
 echo "audit: failure handling"
 audit_line 'not json'
 if [ "$AUDIT_RC" = 1 ] && [[ "$l" == *"unreadable - :: hook input was not valid JSON (8 characters)"* ]]; then pass "audit: unparsable input logged as such, exit 1 (blocks before a tool call)"; else fail "audit: unparsable: rc $AUDIT_RC $l"; fi
@@ -1128,11 +1145,11 @@ if [ -n "$gl" ] && ! printf '%s' "$gl" | LC_ALL=C grep -qP '[\x00-\x08\x0b-\x1f\
 else
   fail "guardian-audit raw input: $(grep -c . "$GA/log") lines, ${#gl} chars: ${gl:0:200}"
 fi
-kill "$GA_PID" "$SYSLOG_PID" 2>/dev/null; wait "$GA_PID" "$SYSLOG_PID" 2>/dev/null || true
+kill "$GA_PID" "$SYSLOG_PID" 2>/dev/null || true; wait "$GA_PID" "$SYSLOG_PID" 2>/dev/null || true
 
 # Rate limit, deterministic: the bucket file says the budget is spent, last
 # refilled a minute from now (no refill however slow this machine is).
-ga() { printf '%s\n' "$1" | env AUDIT_STATE="$GA/rl" AUDIT_RATE=3 AUDIT_BYTE_RATE=1000 AUDIT_SYSLOG_SOCKET= bash "$ROOT/guardian-audit" 2>&1; }
+ga() { printf '%s\n' "$1" | env -u AUDIT_BURST -u GUARDIAN_AUDIT_UNLIMITED AUDIT_STATE="$GA/rl" AUDIT_RATE=3 AUDIT_BYTE_RATE=1000 AUDIT_SYSLOG_SOCKET= bash "$ROOT/guardian-audit" 2>&1; }
 mkdir -p "$GA/rl"; echo "$(( $(date +%s%3N) + 60000 )) 0 9000000 0" > "$GA/rl/bucket"
 out=$(ga "claude-audit over the line budget")
 if [ -z "$out" ] && [ "$(cut -d' ' -f4 "$GA/rl/bucket")" = 1 ]; then pass "guardian-audit: no lines left in the budget, dropped and counted"; else fail "line budget: '$out' $(cat "$GA/rl/bucket")"; fi
@@ -1174,15 +1191,23 @@ changed etc/claude-code/managed-settings.json
 removed usr/bin/jq'
 if [ "$out" = "$want" ]; then pass "guardian-watch: changed (same size and time too), removed and added files reported; a new file in /usr/bin is not"; else fail "guardian-watch differences: $out"; fi
 # The library has the same size and time, only its content differs: it is not
-# hashed (only /etc/claude-code and the two hooks are), so it is not seen.
+# hashed (only /etc/claude-code and the hooks are), so it is not seen.
+mkdir -p "$GW/a/usr/sbin" "$GW/b/usr/sbin" "$GW/a/usr/lib64" "$GW/b/usr/lib64"
+ln -s ../lib/x86_64-linux-gnu/ld-linux-x86-64.so.2 "$GW/a/usr/lib64/ld-linux-x86-64.so.2"
+ln -s /tmp/evil.so "$GW/b/usr/lib64/ld-linux-x86-64.so.2"
+: > "$GW/b/usr/sbin/jq"
+out=$(bash "$ROOT/guardian-watch" --compare "$GW/a" "$GW/b")
+if [[ "$out" == *"added usr/sbin/jq"* ]] && [[ "$out" == *"changed usr/lib64/ld-linux-x86-64.so.2"* ]]; then pass "guardian-watch: a new program in /usr/sbin and a changed loader link reported"; else fail "guardian-watch sbin/loader: $out"; fi
 # The guardian's own lines skip the rate limit (a flood may have used it up).
 mkdir -p "$GA/rl2"; echo "$(( $(date +%s%3N) + 60000 )) 0 0 0" > "$GA/rl2/bucket"
 out=$(printf 'claude-audit changed - x\n' | env AUDIT_STATE="$GA/rl2" AUDIT_SYSLOG_SOCKET= GUARDIAN_AUDIT_UNLIMITED=1 bash "$ROOT/guardian-audit" 2>&1)
-if [[ "$out" == *"changed - x"* ]]; then pass "guardian-audit: the guardian's own line gets through an empty budget"; else fail "unlimited: $out"; fi
+if [[ "$out" == *"audit "*" guardian changed - x"* ]]; then pass "guardian-audit: the guardian's own line gets through an empty budget, marked guardian"; else fail "unlimited: $out"; fi
+out=$(printf 'claude-audit 2026-01-01 00:00:00 guardian restored - container=x :: match again\n' | env -u GUARDIAN_AUDIT_UNLIMITED AUDIT_STATE="$GA/rl3" AUDIT_SYSLOG_SOCKET= bash "$ROOT/guardian-audit" 2>&1)
+if [[ "$out" == *"(not from claude-audit) guardian restored"* ]]; then pass "guardian-audit: a socket line posing as the guardian's is marked"; else fail "forged guardian line: $out"; fi
 
 echo "audit: hook registration"
 if [ "$(jq -S .hooks "$ROOT/settings.json")" = "$(jq -S .hooks "$ROOT/managed-settings.json")" ]; then pass "managed-settings.json and settings.json register the same hooks"; else fail "hooks differ between managed-settings.json and settings.json"; fi
-if [ "$(jq -S 'del(.hooks)' "$ROOT/managed-settings.json")" = "{}" ]; then pass "managed-settings.json holds hooks only"; else fail "managed-settings.json has more than hooks"; fi
+if [ "$(jq -cS 'del(.hooks)' "$ROOT/managed-settings.json")" = '{"env":{"BASH_ENV":"","LD_LIBRARY_PATH":"","LD_PRELOAD":""}}' ]; then pass "managed-settings.json holds the hooks and clears LD_PRELOAD, LD_LIBRARY_PATH, BASH_ENV, nothing else"; else fail "managed-settings.json: $(jq -c 'del(.hooks)' "$ROOT/managed-settings.json")"; fi
 for ev in PreToolUse PermissionRequest PermissionDenied PostToolUse PostToolUseFailure UserPromptSubmit SessionStart SessionEnd ConfigChange; do
   if jq -e --arg e "$ev" '[.hooks[$e][] | select((.matcher // "*") == "*") | .hooks[] | .command] | index("/usr/local/bin/claude-audit") != null' "$ROOT/managed-settings.json" >/dev/null; then pass "audit hook on $ev"; else fail "no audit hook on $ev"; fi
 done

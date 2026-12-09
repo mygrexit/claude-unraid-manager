@@ -104,9 +104,11 @@ and the guard rely on, inside each container that mounts its directory, with
 its own copies (the same image): the managed settings in `/etc/claude-code`,
 the two hooks, the programs and libraries they run, `ld.so.preload`. It
 reaches them through the host's process table (`/proc/<pid>/root`), outside
-Claude's reach. When they start to differ it writes a `changed` line to the
-audit log (not subject to the rate limit), again every hour while they do,
-and a `restored` line when they match again. A package installed with `apt`
+Claude's reach. When they start to differ it writes a `guardian changed` line
+to the audit log (not subject to the rate limit), again every hour while
+they do, and `guardian restored` when they match again. Lines sent to the
+socket that start with `guardian` are marked `(not from claude-audit)`, so
+Claude cannot forge these. A package installed with `apt`
 adds files to `/usr/bin` and `/usr/lib`; that alone is not reported, an
 upgraded one is. While the two containers run different images (one updated,
 the other not yet), the check pauses and says so once.
@@ -261,7 +263,7 @@ claude-audit 2026-12-09 14:05:40 guard-blocked Bash session=1a2b3c4d call=EfGh56
 | `denied` | auto mode refused the call, with the classifier's reason |
 | `guard-blocked` / `guard-asks` | claude-guard's decision and the first sentence of its reason |
 | `session`, `prompt`, `config` | a session started or ended; you sent a message; a settings file changed, or the container started (audit log on or off) or is stopping |
-| `changed` / `restored` | from the guardian's file check: files the audit log and the guard rely on differ from the image, or match it again |
+| `guardian changed` / `guardian restored` | from the guardian's file check: files the audit log and the guard rely on differ from the image, or match it again |
 
 A `wants` with `asks-user` and no `done` or `failed` after it is a call you
 declined (no hook reports your answer directly). `call=` links the lines of
@@ -308,8 +310,11 @@ of them a wall:
 - Behind the guardian, the file check reports a changed file within a minute,
   in the guardian's log and the syslog.
 
-The hooks run with a fixed `PATH` and ignore `BASH_ENV` and `LD_PRELOAD`, so
-a settings file's `env` cannot redirect them. When the container starts after an update, the
+A settings file's `env` reaches the hooks. They run with a fixed `PATH` and
+`HOME` (jq would load `~/.jq`) and ignore `BASH_ENV`; `LD_PRELOAD` cannot be
+shut out from inside a script, so the managed settings set it, together with
+`LD_LIBRARY_PATH` and `BASH_ENV`, to empty, and they take precedence over
+every other settings file. When the container starts after an update, the
 shipped guard and audit hooks in `~/.claude/settings.json` are put back as
 shipped (your own hooks there stay). Any process in the container can
 send a line that looks like an audit line to the guardian; the guardian

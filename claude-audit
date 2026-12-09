@@ -69,14 +69,17 @@ elif [ "${1:-}" = "--notice" ]; then
   notice=1
 fi
 
-if [ "$(readlink -f "$0")" = /usr/local/bin/claude-audit ]; then
+# Installed: fixed paths, PATH and HOME. -ef is a shell builtin, so a fake
+# readlink in PATH cannot hide that this is the installed copy. /usr/bin
+# comes first (nothing in /usr/local or /usr/sbin stands in for jq), and HOME
+# points nowhere because jq loads definitions from ~/.jq.
+if [ "$0" -ef /usr/local/bin/claude-audit ]; then
   SINK=/proc/1/fd/1
   SOCK=/run/guardian/audit.sock
   STATE=/dev/shm/claude-audit
   ENVIRON=/proc/1/environ
-  # Not /usr/local first: a program placed there must not stand in for jq.
-  PATH=/usr/sbin:/usr/bin:/sbin:/bin
-  unset LD_PRELOAD LD_LIBRARY_PATH
+  PATH=/usr/bin:/bin:/usr/sbin:/sbin
+  HOME=/nonexistent
 else
   SINK="${CLAUDE_AUDIT_SINK:-/proc/1/fd/1}"
   SOCK="${CLAUDE_AUDIT_SOCK:-/run/guardian/audit.sock}"
@@ -179,7 +182,7 @@ read -r -d '' FORMAT <<'JQ'
       (if $tool != "" then ($tool | clean | short(60)) else "-" end),
       "session=" + ((.session_id // "-") | tostring | .[0:8]),
       (if .tool_use_id then "call=" + (.tool_use_id | tostring | .[-8:])
-       elif $ev == "PermissionRequest" then "call=?" else empty end),
+       elif $ev == "PermissionRequest" then "call=\u0001" else empty end),
       (if .agent_type then "agent=" + (.agent_type | clean | short(40)) else empty end),
       (if $mode then "mode=" + ($mode | clean) else empty end),
       (if .duration_ms != null then "took=" + (if .duration_ms < 1000 then (.duration_ms | floor | tostring) + "ms" else ((.duration_ms / 100 | round) / 10 | tostring) + "s" end) else empty end),
@@ -233,28 +236,36 @@ fingerprint="" dedup="" line=""
 
 # Small state in RAM: fingerprints of calls, and who has logged what.
 # Entries older than an hour go, at a session start and now and then.
+# The event word and the header (before " :: "), so that nothing in the
+# logged command is taken for them. A prompt's header carries the placeholder
+# call=<SOH>, which no logged text can contain (control characters are gone).
+read -r _ _ _ word _ <<< "$line"
+header=${line%% :: *}
+ph=$'\001'
 if mkdir -p "$STATE" 2>/dev/null; then
-  case "$line" in
-    *" session "*" start="*) find "$STATE" -mindepth 1 -mmin +60 -delete 2>/dev/null ;;
+  case "$word $header" in
+    "session "*" start="*) find "$STATE" -mindepth 1 -mmin +60 -delete 2>/dev/null ;;
     *) [ $((RANDOM % 200)) -ne 0 ] || find "$STATE" -mindepth 1 -mmin +60 -delete 2>/dev/null ;;
   esac
-  # Only the first hook for the same outcome or guard decision writes.
+  # Only the first hook for the same outcome or guard decision writes. A
+  # mkdir that fails for another reason (/dev/shm full) does not drop the line.
   if [ -n "$dedup" ] && [ "$dedup" != "-" ]; then
-    mkdir "$STATE/$dedup" 2>/dev/null || exit 0
+    if ! mkdir "$STATE/$dedup" 2>/dev/null && [ -d "$STATE/$dedup" ]; then exit 0; fi
   fi
   if [ -n "$fingerprint" ] && [ "$fingerprint" != "-" ]; then
     fp=$(printf '%s' "$fingerprint" | sha1sum | cut -c1-20)
-    case "$line" in
-      *" wants "*" call="*)
-        call=${line#* call=}; call=${call%% *}
-        printf '%s' "$call" > "$STATE/req-$fp" 2>/dev/null ;;
-      *" asks-user "*)
+    case "$word" in
+      wants)
+        case "$header" in *" call="*)
+          call=${header#* call=}; call=${call%% *}
+          printf '%s' "$call" > "$STATE/req-$fp" 2>/dev/null ;; esac ;;
+      asks-user)
         call=$(cat "$STATE/req-$fp" 2>/dev/null)
-        case "$call" in ''|*[!A-Za-z0-9_-]*) line=${line/ call=\? / } ;; *) line=${line/ call=\? / call=$call } ;; esac ;;
+        case "$call" in ''|*[!A-Za-z0-9_-]*) ;; *) line=${line/ call=$ph / call=$call } ;; esac ;;
     esac
   fi
 fi
-line=${line/ call=\? / }
+line=${line/ call=$ph / }
 
 unreadable=0
 if [ -z "$line" ]; then

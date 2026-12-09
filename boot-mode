@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/bin/bash -p
 # boot-mode — how the Unraid flash drive is mounted in this container.
 #
 # Prints one word: rw (read-write bind on a read-write filesystem), ro
@@ -6,6 +6,9 @@
 # (mountinfo unreadable). Used by `host` and `claude-guard`; MOUNTINFO
 # overrides the source for tests (`host` clears it before calling).
 set -u
+# Installed (called by claude-guard): MOUNTINFO from a settings file's `env`
+# must not change the answer.
+if [ "$0" -ef /usr/local/bin/boot-mode ]; then MOUNTINFO=; PATH=/usr/bin:/bin; fi
 mi="${MOUNTINFO:-/proc/self/mountinfo}"
 [ -r "$mi" ] || { echo unknown; exit 0; }
 awk -v ro='(^|,)ro(,|$)' '

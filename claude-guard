@@ -3,6 +3,11 @@
 # shell commands; `.tool_input.command`) and for the file tools Write, Edit,
 # MultiEdit and NotebookEdit (only to protect the audit and guard files).
 #
+# A settings file's `env` reaches hooks. Installed, the guard fixes PATH and
+# HOME and ignores BASH_ENV (bash -p); LD_PRELOAD cannot be shut out from
+# inside a script (the library is loaded before it runs), so the managed
+# settings set it empty, and writes to settings files ask.
+#
 # Permission deny rules only match the outermost command Claude writes, so
 # `Bash(mkfs*)` does not stop `host mkfs.ext4 /dev/sdb` or
 # `sh -c 'mkfs.ext4 /dev/sdb'`. This hook looks at the whole command string
@@ -29,9 +34,11 @@ set -uo pipefail
 # Installed: a fixed PATH and no preloaded library. Claude Code passes the
 # `env` of every settings file to hooks; a PATH with a fake grep or jq in
 # front would otherwise let every command through.
-if [ "$(readlink -f "$0")" = /usr/local/bin/claude-guard ]; then
-  PATH=/usr/sbin:/usr/bin:/sbin:/bin
-  unset LD_PRELOAD LD_LIBRARY_PATH
+# -ef is a shell builtin (a fake readlink cannot hide the installed copy);
+# HOME points nowhere because jq loads definitions from ~/.jq.
+if [ "$0" -ef /usr/local/bin/claude-guard ]; then
+  PATH=/usr/bin:/bin:/usr/sbin:/sbin
+  HOME=/nonexistent
 fi
 
 input=$(cat)
@@ -158,9 +165,9 @@ WRITE_VERBS='(cp|mv|rsync|install|ln|tee|sponge|rm|mkdir|touch|truncate|chmod|ch
 # Names: claude-code, claude-audit, claude-guard, managed-settings, a
 # .claude directory, a glob in /etc or /usr/local/bin, ld.so.preload.
 PROTECTED="(claude-code|claude-audit|claude-guard|managed-settings|(^|[^[:alnum:]_.-])\\.claude(/|${T})|/etc/[^/[:space:]\"']*[*?[]|/usr/local/(bin/)?[^/[:space:]\"']*[*?[]|ld\\.so\\.preload)"
-# Writing: a writing tool as a command word, or a redirection to a file
-# (not >&2, not /dev/null).
-WRITES="(${B}${WRITE_VERBS}[[:space:]]|(^|[^0-9&>])[0-9]*>>?[[:space:]]*[^&[:space:]])"
+# Writing: a writing tool as a command word, or any redirection left after
+# the harmless ones (>/dev/null, 2>&1, >&2) are taken out: >, >>, &>, >&file.
+WRITES="(${B}(${WRITE_VERBS:1:${#WRITE_VERBS}-2}|unlink|link|gzip|gunzip|bzip2|xz|zstd|sort|uniq|split|shuf|ed|ex|awk|gawk|mawk|cpio|zip|vi|vim|nano)[[:space:]]|>)"
 
 # A remote rsync target: user@host:, host:/path, or rsync:/ (the normalisation
 # above has already collapsed "rsync://" to "rsync:/").
@@ -191,7 +198,7 @@ ask_rules=(
 
 # First: the audit log's and the guard's own files.
 if printf '%s\n' "$norm" | grep -Eq -- "$PROTECTED" \
-   && printf '%s\n' "$norm" | sed -E 's#[0-9]*>>?[[:space:]]*/dev/null##g' | grep -Eq -- "$WRITES"; then
+   && printf '%s\n' "$norm" | sed -E 's#(&|[0-9]*)>>?[[:space:]]*/dev/null##g; s#[0-9]*>&[0-9-]+##g' | grep -Eq -- "$WRITES"; then
   ask "$PROTECTED_LABEL"
 fi
 
