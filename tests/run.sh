@@ -1028,6 +1028,11 @@ expect_audit "prompt gets the call id" "asks-user Bash session=s call=AAAABBBB m
 audit_line '{"session_id":"s","hook_event_name":"PreToolUse","permission_mode":"default","tool_name":"Edit","tool_use_id":"toolu_EEEEFFFF","tool_input":{"file_path":"/w/a.json","old_string":"a","new_string":"b"}}'
 audit_line '{"session_id":"s","hook_event_name":"PermissionRequest","permission_mode":"default","tool_name":"Edit","tool_input":{"file_path":"/w/a.json","old_string":"a","new_string":"b","replace_all":false}}'
 expect_audit "Edit prompt gets the call id (extra fields in the prompt's copy)" "asks-user Edit session=s call=EEEEFFFF"
+# PreToolUse twice for the same call (seen for a background subagent): one line.
+audit_line '{"session_id":"s","hook_event_name":"PreToolUse","tool_name":"Agent","tool_use_id":"toolu_TWICE123","tool_input":{"subagent_type":"general-purpose","description":"x"}}'
+expect_audit "first wants" "wants Agent session=s call=TWICE123"
+audit_line '{"session_id":"s","hook_event_name":"PreToolUse","tool_name":"Agent","tool_use_id":"toolu_TWICE123","tool_input":{"subagent_type":"general-purpose","description":"x"}}'
+if [ -z "$l" ] && [ "$AUDIT_RC" = 0 ]; then pass "audit: a second wants for the same call not written"; else fail "audit: second wants: rc $AUDIT_RC $l"; fi
 # One outcome per call: PostToolUse and PostToolUseFailure can both fire for a failure.
 audit_line '{"session_id":"s","hook_event_name":"PostToolUseFailure","tool_name":"Bash","tool_use_id":"toolu_CCCC","error":"Exit code 2","tool_input":{"command":"false"}}'
 expect_audit "first outcome" "failed Bash session=s call=olu_CCCC exit=2"
@@ -1108,7 +1113,7 @@ echo "audit: failure handling"
 audit_line 'not json'
 if [ "$AUDIT_RC" = 1 ] && [[ "$l" == *"unreadable - :: hook input was not valid JSON (8 characters)"* ]]; then pass "audit: unparsable input logged as such, exit 1 (blocks before a tool call)"; else fail "audit: unparsable: rc $AUDIT_RC $l"; fi
 rc=0
-printf '%s' "$pre"',"tool_name":"Bash","tool_input":{"command":"ls"}}' | CLAUDE_AUDIT_SINK=/nonexistent/dir/sink bash "$ROOT/claude-audit" 2>"$AU/err" || rc=$?
+printf '%s' "$pre"',"tool_name":"Bash","tool_input":{"command":"ls"}}' | CLAUDE_AUDIT_SINK=/nonexistent/dir/sink CLAUDE_AUDIT_STATE="$AU/state-unwritable" bash "$ROOT/claude-audit" 2>"$AU/err" || rc=$?
 if [ "$rc" = 1 ] && [ ! -s "$AU/err" ]; then pass "audit: exit 1, quietly, when the line could not be written anywhere (onFailure block)"; else fail "audit: unwritable sink: rc $rc, $(cat "$AU/err")"; fi
 
 echo "audit: the guard's decisions"
@@ -1144,7 +1149,7 @@ GA_PID=$!
 BG_PIDS+=("$GA_PID")
 for _ in $(seq 50); do [ -S "$GA/audit.sock" ] && break; sleep 0.1; done
 printf '%s' "$pre"',"tool_name":"Bash","tool_input":{"command":"docker stop plex"}}' \
-  | CLAUDE_AUDIT_SINK="$AU/sink" CLAUDE_AUDIT_SOCK="$GA/audit.sock" bash "$ROOT/claude-audit"
+  | CLAUDE_AUDIT_SINK="$AU/sink" CLAUDE_AUDIT_SOCK="$GA/audit.sock" CLAUDE_AUDIT_STATE="$AU/state-ga" bash "$ROOT/claude-audit"
 for _ in $(seq 30); do grep -q 'docker stop plex' "$GA/log" 2>/dev/null && grep -q 'docker stop plex' "$GA/syslog" 2>/dev/null && break; sleep 0.1; done
 if grep -qE '^audit [0-9-]{10} [0-9:]{8} wants Bash .*:: docker stop plex$' "$GA/log"; then pass "guardian-audit: line in the guardian's log, with its own time (the hook's dropped)"; else fail "guardian log: $(cat "$GA/log")"; fi
 if grep -q 'claude-audit.* wants Bash .*:: docker stop plex' "$GA/syslog"; then pass "guardian-audit: line in the syslog, tag claude-audit"; else fail "syslog: $(cat "$GA/syslog" 2>/dev/null)"; fi

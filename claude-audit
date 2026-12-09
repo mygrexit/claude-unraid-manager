@@ -222,7 +222,8 @@ read -r -d '' FORMAT <<'JQ'
   # - a fingerprint of the call, so that the prompt (PermissionRequest has no
   #   tool_use_id) gets the call= of its "wants" line
   # - a name under which only the first of several hooks for the same thing
-  #   logs: the outcome of a call (a failure can reach both PostToolUse and
+  #   logs: the call itself (PreToolUse came twice for a background subagent
+  #   in a live test), its outcome (a failure can reach both PostToolUse and
   #   PostToolUseFailure) and a guard decision (in case the guard runs twice)
   | . as $line
   | (if ($ev == "PreToolUse" and $guard == "") or $ev == "PermissionRequest" then
@@ -236,6 +237,7 @@ read -r -d '' FORMAT <<'JQ'
      | if $c == "" then "-"
        elif $guard != "" then "guard-" + $c
        elif $ev == "PostToolUse" or $ev == "PostToolUseFailure" then "outcome-" + $c
+       elif $ev == "PreToolUse" then "wants-" + $c
        else "-" end),
     $line
 JQ

@@ -49,7 +49,7 @@ proxy() {
 }
 
 cleanup() {
-  raw rm -f "$GUARDIAN" "$TARGET" cum-acc-manager >/dev/null 2>&1
+  raw rm -f "$GUARDIAN" "$TARGET" cum-acc-manager cum-acc-other >/dev/null 2>&1
   raw volume rm cum-acc-vol >/dev/null 2>&1
   raw network rm cum-acc-net >/dev/null 2>&1
   rm -rf "$SOCKDIR"
@@ -422,6 +422,21 @@ if raw logs "$GUARDIAN" 2>&1 | grep -q "guardian noted - container=$MGR :: the l
 else
   fail "guardian-watch on ld.so.cache: $(raw logs "$GUARDIAN" 2>&1 | grep -E 'noted|changed' | tail -2)"
 fi
+# A container on another image is not compared; recreated under the same
+# name on the guardian's image (an update in Unraid), the check says it resumes.
+OTHER=cum-acc-other
+raw run -d --name "$OTHER" -v "$SOCKDIR:/run/guardian:ro" alpine:3.21 sleep 600 >/dev/null
+for _ in $(seq 15); do raw logs "$GUARDIAN" 2>&1 | grep -q "container=$OTHER :: runs another image" && break; sleep 1; done
+raw rm -f "$OTHER" >/dev/null
+raw run -d --name "$OTHER" -v "$SOCKDIR:/run/guardian:ro" --entrypoint sleep "$IMAGE" 600 >/dev/null
+for _ in $(seq 15); do raw logs "$GUARDIAN" 2>&1 | grep -q "container=$OTHER :: same image as the guardian again" && break; sleep 1; done
+if raw logs "$GUARDIAN" 2>&1 | grep -q "container=$OTHER :: runs another image" \
+   && raw logs "$GUARDIAN" 2>&1 | grep -q "container=$OTHER :: same image as the guardian again"; then
+  pass "guardian-watch: another image said once, the same image again after a recreate"
+else
+  fail "guardian-watch image change: $(raw logs "$GUARDIAN" 2>&1 | grep "$OTHER" | tail -2)"
+fi
+raw rm -f "$OTHER" >/dev/null
 raw exec "$MGR" sh -c 'echo "# changed" >> /usr/local/bin/claude-audit'
 for _ in $(seq 20); do raw logs "$GUARDIAN" 2>&1 | grep -q "changed - container=$MGR" && break; sleep 1; done
 if raw logs "$GUARDIAN" 2>&1 | grep -qE "^audit [0-9-]{10} [0-9:]{8} guardian changed - container=$MGR :: .*changed usr/local/bin/claude-audit"; then

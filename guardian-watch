@@ -101,13 +101,16 @@ while :; do
     pid=$(jq -r '.State.Pid // 0' <<< "$info")
     image=$(jq -r '.Image' <<< "$info")
     key=$(printf '%s' "$id" | cut -c1-12)
+    # By name, not id: Unraid recreates a container on update (a new id), and
+    # "same image again" is about the container the user knows by its name.
+    other="$STATE/other-image-$(printf '%s' "$name" | tr -c 'A-Za-z0-9_.-' '_')"
     [ "$pid" -gt 0 ] 2>/dev/null || continue
     if [ "$image" != "$my_image" ]; then
-      [ -e "$STATE/$key.other-image" ] || { : > "$STATE/$key.other-image"; say "watch - container=$name :: runs another image than the guardian; audit and guard files are not compared until both are updated"; }
+      [ -e "$other" ] || { : > "$other"; say "watch - container=$name :: runs another image than the guardian; audit and guard files are not compared until both are updated"; }
       continue
     fi
-    if [ -e "$STATE/$key.other-image" ]; then
-      rm -f "$STATE/$key.other-image"
+    if [ -e "$other" ]; then
+      rm -f "$other"
       say "watch - container=$name :: same image as the guardian again; audit and guard files are compared again"
     fi
     diff=$(timeout 300 "$0" --compare / "/proc/$pid/root"); rc=$?
