@@ -57,8 +57,12 @@ line=$(printf '%s' "$raw" | jq -Rr '
            or (. >= 8234 and . <= 8238) or (. >= 8294 and . <= 8297) then 32 else . end)
   | implode | sub("^ +"; "") | sub(" +$"; "")' 2>/dev/null) || exit 0
 [ -n "$line" ] || exit 0
-# The manager's lines start with the tag; anything else is marked as such.
+# The manager's lines start with the tag and the hook's time; both go (the
+# guardian's log and the syslog carry their own time, which the manager cannot
+# set). Anything else is marked as such.
 case "$line" in
+  "claude-audit "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]" "[0-9][0-9]:[0-9][0-9]:[0-9][0-9]" "*)
+    line=${line#claude-audit ????-??-?? ??:??:?? } ;;
   "claude-audit "*) line=${line#claude-audit } ;;
   *) line="(not from claude-audit) $line" ;;
 esac

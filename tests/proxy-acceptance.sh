@@ -293,9 +293,18 @@ case "$out" in
   *"wants Bash session=acc call=acc12345 :: docker stop $marker"*"rc=0"*) pass "claude-audit writes to the manager's log" ;;
   *) fail "claude-audit in the manager: $out" ;;
 esac
+# The guard, in the image, asks before the managed settings are rewritten.
+# shellcheck disable=SC2016  # expanded in the manager
+out=$(mgr 'printf "%s" "{\"tool_name\":\"Write\",\"cwd\":\"/root\",\"tool_input\":{\"file_path\":\"/etc/claude-code/../claude-code/managed-settings.json\",\"content\":\"{}\"}}" | claude-guard' 2>&1)
+# (its own audit line may land in this output too: PID 1 there is the shell)
+if printf '%s\n' "$out" | grep '^{' | jq -e '.hookSpecificOutput.permissionDecision == "ask"' >/dev/null 2>&1; then
+  pass "guard asks before a Write to the managed settings"
+else
+  fail "guard on a Write to the managed settings: $out"
+fi
 for _ in $(seq 20); do raw logs "$GUARDIAN" 2>&1 | grep -q "$marker" && break; sleep 0.5; done
-if raw logs "$GUARDIAN" 2>&1 | grep -qE "^audit [0-9-]{10} [0-9:]{8} .*wants Bash .*:: docker stop $marker\$"; then
-  pass "audit line in the guardian's log"
+if raw logs "$GUARDIAN" 2>&1 | grep -qE "^audit [0-9-]{10} [0-9:]{8} wants Bash .*:: docker stop $marker\$"; then
+  pass "audit line in the guardian's log (one time stamp, the guardian's)"
 else
   fail "audit line not in the guardian's log: $(raw logs "$GUARDIAN" 2>&1 | grep -E '^audit' | tail -3)"
 fi

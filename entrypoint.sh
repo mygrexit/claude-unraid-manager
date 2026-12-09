@@ -19,7 +19,7 @@ export HOST_HELPER_IMAGE="${HOST_HELPER_IMAGE:-alpine:3.21}"
 SETTINGS_DEFAULT=/usr/local/share/claude-unraid-manager/settings.json
 SETTINGS=/root/.claude/settings.json
 SETTINGS_STAMP=/root/.claude/.claude-unraid-manager-settings-version
-SETTINGS_VERSION=5   # bump whenever settings.json gains keys existing installs should receive (next: 6; test images used 4)
+SETTINGS_VERSION=6   # bump whenever settings.json gains keys existing installs should receive (next: 7; test images used 4 and 5)
 mkdir -p /root/.claude
 stamp=$(cat "$SETTINGS_STAMP" 2>/dev/null || true)
 case "$stamp" in ''|*[!0-9]*) stamp=0 ;; esac

@@ -5,9 +5,11 @@
 # (user keys win on conflicts). The permissions.deny list is unioned (adding
 # a deny entry can only make things safer); permissions.allow stays the
 # user's own list, so an entry they removed to get prompted again stays
-# removed. Hooks: the user's entries stay as they are; each shipped matcher
-# group (the guard, the audit log) whose command the user's file does not
-# have for that event is appended. The same hooks are also in
+# removed. Hooks: per event, the shipped matcher groups (the guard, the audit
+# log) are put in as shipped, and a handler in the user's file that runs one
+# of the shipped commands is dropped, so an older copy (other matcher or
+# timeout) cannot run next to the current one. The user's own hooks stay,
+# before the shipped ones. The same hooks are also in
 # /etc/claude-code/managed-settings.json, where no user setting can remove
 # them; this copy matters when an organisation's own managed policy replaces
 # that file (Claude Code then uses only the organisation's).
@@ -28,21 +30,20 @@ if [ $# -ne 2 ]; then
 fi
 
 jq -s '
-  # The commands of every hook handler for one event.
-  def commands($event): [ (.hooks[$event]? // [])[] | (.hooks? // [])[] | (.command? // "") ];
-
   .[0] as $defaults | .[1] as $user |
   ($defaults * $user)
   | .permissions.deny = ((($user.permissions.deny // []) + ($defaults.permissions.deny // [])) | unique)
-  # Hooks: per event, the entries in the user file stay; each shipped matcher
-  # group whose commands that file does not have yet is appended.
+  # Hooks: per event, drop every user handler whose command is a shipped one
+  # (and a matcher group left without handlers), then append the shipped groups.
   | .hooks = (
       ($user.hooks // {}) as $uh
       | reduce (($defaults.hooks // {}) | keys_unsorted[]) as $event ($uh;
-          ($user | commands($event)) as $have
-          | .[$event] = ((.[$event] // []) + [
-              $defaults.hooks[$event][]
-              | select([ (.hooks // [])[] | .command ] | all(. as $c | $have | index($c) | not))
-            ]))
+          [ $defaults.hooks[$event][] | (.hooks // [])[] | .command ] as $shipped
+          | .[$event] = ([ (.[$event] // [])[]
+                | if (.hooks | type) == "array" then
+                    (.hooks |= map(select((.command? // null) as $c | $shipped | index([$c]) | not)))
+                    | select(.hooks != [])
+                  else . end ]
+              + $defaults.hooks[$event]))
     )
 ' "$1" "$2"

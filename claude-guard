@@ -1,6 +1,7 @@
 #!/bin/bash
 # claude-guard — PreToolUse hook for the Bash and Monitor tools (both run
-# shell commands; `.tool_input.command`).
+# shell commands; `.tool_input.command`) and for the file tools Write, Edit,
+# MultiEdit and NotebookEdit (only to protect the audit and guard files).
 #
 # Permission deny rules only match the outermost command Claude writes, so
 # `Bash(mkfs*)` does not stop `host mkfs.ext4 /dev/sdb` or
@@ -31,13 +32,40 @@ if ! cmd=$(jq -r '.tool_input.command // empty' 2>/dev/null <<< "$input"); then
   echo "claude-guard: could not parse hook input; blocking to be safe." >&2
   exit 1
 fi
-[ -n "$cmd" ] || exit 0
 
 # The decision goes into the audit log next to the call (claude-audit), with
 # the first sentence of the reason. Never on stdout: that is the decision.
 audit() {
   "$(dirname "$0")/claude-audit" --guard "$1" "${2%%. *}" <<< "$input" >/dev/null 2>&1 || true
 }
+ask() {
+  audit asks "$1"
+  jq -cn --arg reason "claude-guard: $1." \
+    '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: $reason}}'
+  exit 0
+}
+
+# The audit log and this guard are only as good as the files that make them:
+# their programs, the managed settings and the settings files that register
+# the hooks. Writing to one always asks, in any permission mode, so that a
+# prompt injection cannot quietly switch them off. Reading stays silent.
+PROTECTED_LABEL="changes the audit log or the command guard (their programs, the managed settings in /etc/claude-code, or a Claude settings file that registers them). Approve only if you asked for exactly that"
+
+# Write, Edit, MultiEdit, NotebookEdit: the target path, resolved (relative to
+# the session's directory, through "..", "//" and existing symlinks).
+if [ -z "$cmd" ]; then
+  if ! path=$(jq -r '(.tool_input.file_path // .tool_input.notebook_path // empty) as $p
+      | if ($p | startswith("/")) then $p else (.cwd // "/") + "/" + $p end' 2>/dev/null <<< "$input"); then
+    echo "claude-guard: could not parse hook input; blocking to be safe." >&2
+    exit 1
+  fi
+  [ -n "$path" ] || exit 0
+  path=$(realpath -m -- "$path" 2>/dev/null) || path=""
+  if [[ "$path" =~ ^(/etc/claude-code(/|$)|/usr/local/bin/claude-(audit|guard)$|.*/\.claude/settings(\.local)?\.json$) ]]; then
+    ask "$PROTECTED_LABEL"
+  fi
+  exit 0
+fi
 
 # Normalise before matching: drop empty quote pairs and backslashes
 # (mk''fs, mk\fs), collapse // and /./ so the path rules see canonical paths.
@@ -115,7 +143,12 @@ SH='(ba|da|z)?sh'
 # through busybox.
 INVOKE="${CMD_START}(${SH}[[:space:]]+-[a-z]*c[[:space:]]+)?${Q}(/[^[:space:]\"']*/)?(busybox[[:space:]]+)?"
 # Tools that write a file at a given path; shared by the flash and cron rules.
-WRITE_VERBS='(cp|mv|rsync|install|ln|tee|rm|mkdir|touch|truncate|chmod|chown|sed|tar|unzip|dd|curl|wget|cd|find|xargs)'
+WRITE_VERBS='(cp|mv|rsync|install|ln|tee|sponge|rm|mkdir|touch|truncate|chmod|chown|sed|patch|tar|unzip|dd|curl|wget|cd|find|xargs|python[0-9.]*|perl)'
+# The files behind the audit log and the guard (see PROTECTED_LABEL above): the
+# managed settings, the two programs (also through a glob in /usr/local/bin),
+# and any .claude/settings.json or settings.local.json.
+PROTECTED="(/etc/claude-code(/|\\*|${T})|/usr/local/bin/(claude-(audit|guard)|[^/[:space:]\"']*[*?[][^/[:space:]\"']*)${T}|(^|[/[:space:]\"'=])\\.claude/settings(\\.local)?\\.json${T})"
+
 # A remote rsync target: user@host:, host:/path, or rsync:/ (the normalisation
 # above has already collapsed "rsync://" to "rsync:/").
 RSYNC_REMOTE="rsync[[:space:]]+[^;&|]*(@|rsync:/|[[:space:]][^[:space:]/\"']+:[^[:space:]]*)"
@@ -132,6 +165,7 @@ DOCKER_HOSTY="(--privileged|--pid[= ]host|--net(work)?[= ]host|--ipc[= ]host|--u
 # starts a container binding /boot is covered by the host-level-access rule.
 FLASH_TOUCH="(>>?[[:space:]]*${Q}${FLASH}|${B}${WRITE_VERBS}[[:space:]]+[^;&|]*${Q}${FLASH}|${B}plugin[[:space:]]+(install|remove|update)${T})"
 ask_rules=(
+  "${PROTECTED_LABEL}|(>>?[[:space:]]*|${B}${WRITE_VERBS}[[:space:]]+[^;&|]*)[^[:space:];&|<>]*${PROTECTED}"
   "downloads a program from the internet and runs it right away, unseen. Approve only if you know and trust the source|((curl|wget)[^|;&]*\|[[:space:]]*(sudo[[:space:]]+)?${SH}${T}|${SH}[[:space:]]+-c[[:space:]]+${Q}\\\$\((curl|wget)|<\((curl|wget))"
   "runs code hidden in encoded form, so nobody can read what it does first. Deny it unless you know exactly where it came from|base64[[:space:]]+(-d|--decode)[^|;&]*\|[[:space:]]*(sudo[[:space:]]+)?${SH}${T}"
   "connects to another computer, the internet or a network share, possibly one on this server. Check where it connects and what it sends or writes there: data could leave the server, or files could be written past this container's protections|(${NET_CALL}|${B}${RSYNC_REMOTE})"
@@ -147,10 +181,7 @@ for rule in "${ask_rules[@]}"; do
   label=${rule%%|*}
   regex=${rule#*|}
   if printf '%s\n' "$norm" | grep -Eq -- "$regex"; then
-    audit asks "$label"
-    jq -cn --arg reason "claude-guard: $label." \
-      '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: $reason}}'
-    exit 0
+    ask "$label"
   fi
 done
 

@@ -44,7 +44,7 @@
 # onFailure "block": no record, no tool call.
 #
 # Tests: CLAUDE_AUDIT_SINK replaces the Docker log, CLAUDE_AUDIT_SOCK the
-# guardian's socket. Installed (the image) both are fixed, and so is PATH:
+# guardian's socket, CLAUDE_AUDIT_STATE the state directory. Installed (the image) both are fixed, and so is PATH:
 # Claude Code passes the `env` of every settings file to hooks, and a line in
 # a project's settings must not be able to send the log elsewhere.
 set -uo pipefail
@@ -59,11 +59,13 @@ fi
 if [ "$(readlink -f "$0")" = /usr/local/bin/claude-audit ]; then
   SINK=/proc/1/fd/1
   SOCK=/run/guardian/audit.sock
+  STATE=/dev/shm/claude-audit
   PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
   unset LD_PRELOAD LD_LIBRARY_PATH
 else
   SINK="${CLAUDE_AUDIT_SINK:-/proc/1/fd/1}"
   SOCK="${CLAUDE_AUDIT_SOCK:-/run/guardian/audit.sock}"
+  STATE="${CLAUDE_AUDIT_STATE:-/dev/shm/claude-audit-$(id -u)}"
 fi
 # Remote Control is connected while Claude Code sets this (v2.1.199+).
 RC=${CLAUDE_CODE_BRIDGE_SESSION_ID:+1}
@@ -97,7 +99,10 @@ read -r -d '' FORMAT <<'JQ'
     else (split("\n") | length) - (if endswith("\n") then 1 else 0 end) end;
   def q: "\"" + (clean | redact | short(160) | gsub("\""; "'")) + "\"";
 
-  (.tool_input // {}) as $i
+  (.tool_input // {}) as $input_tool_input
+  | (.session_id // "" | tostring) as $input_session
+  | (.tool_use_id // "" | tostring) as $input_call
+  | (.tool_input // {}) as $i
   | (.tool_name // "") as $tool
   | (.hook_event_name // "") as $ev
   | (if ($i | type) == "object" then $i else {} end) as $i
@@ -124,12 +129,12 @@ read -r -d '' FORMAT <<'JQ'
   | (if $ev == "PostToolUseFailure" then
        ((.error // "") | tostring) as $e
        | if .is_interrupt then "interrupted"
-         elif ($e | test("^Exit code [0-9]+")) then "exit=" + ($e | capture("^Exit code (?<n>[0-9]+)").n)
+         elif ($e | test("^(Error: )?Exit code [0-9]+")) then "exit=" + ($e | capture("^(Error: )?Exit code (?<n>[0-9]+)").n)
          else "reason=" + ($e | split("\n")[0] | q) end
      elif $ev == "PostToolUse" and ((.tool_response | type) == "string") then
        # Managed PostToolUse hooks also see some failed calls; the response is then the error text.
        (.tool_response) as $e
-       | if ($e | test("^Exit code [0-9]+")) then "exit=" + ($e | capture("^Exit code (?<n>[0-9]+)").n)
+       | if ($e | test("^(Error: )?Exit code [0-9]+")) then "exit=" + ($e | capture("^(Error: )?Exit code (?<n>[0-9]+)").n)
          else "reason=" + ($e | split("\n")[0] | q) end
      else "" end) as $failure
 
@@ -152,7 +157,8 @@ read -r -d '' FORMAT <<'JQ'
       $word,
       (if $tool != "" then ($tool | clean | short(60)) else "-" end),
       "session=" + ((.session_id // "-") | tostring | .[0:8]),
-      (if .tool_use_id then "call=" + (.tool_use_id | tostring | .[-8:]) else empty end),
+      (if .tool_use_id then "call=" + (.tool_use_id | tostring | .[-8:])
+       elif $ev == "PermissionRequest" then "call=?" else empty end),
       (if .agent_type then "agent=" + (.agent_type | clean | short(40)) else empty end),
       (if $mode then "mode=" + ($mode | clean) else empty end),
       (if .duration_ms != null then "took=" + (if .duration_ms < 1000 then (.duration_ms | floor | tostring) + "ms" else ((.duration_ms / 100 | round) / 10 | tostring) + "s" end) else empty end),
@@ -175,11 +181,56 @@ read -r -d '' FORMAT <<'JQ'
          + $why
        else empty end)
     ] | join(" ")
+
+  # Two more lines for the shell, before the audit line:
+  # - a fingerprint of the call, so that the prompt (PermissionRequest has no
+  #   tool_use_id) gets the call= of its "wants" line
+  # - a name under which only the first of several hooks for the same thing
+  #   logs: the outcome of a call (a failure can reach both PostToolUse and
+  #   PostToolUseFailure) and a guard decision (in case the guard runs twice)
+  | . as $line
+  | (if ($ev == "PreToolUse" and $guard == "") or $ev == "PermissionRequest" then
+       ($input_tool_input | tojson) as $j
+       | [$input_session, $tool, ($j | length), $j[0:200], $j[-200:]] | tojson
+     else "-" end),
+    (($input_call | gsub("[^A-Za-z0-9_-]"; "")) as $c
+     | if $c == "" then "-"
+       elif $guard != "" then "guard-" + $c
+       elif $ev == "PostToolUse" or $ev == "PostToolUseFailure" then "outcome-" + $c
+       else "-" end),
+    $line
 JQ
 
-line=$(printf '%s' "$input" | jq -r \
+out=$(printf '%s' "$input" | jq -r \
   --arg guard "$guard_decision" --arg greason "$guard_reason" --arg rc "${RC:-}" \
-  "$FORMAT" 2>/dev/null) || line=""
+  "$FORMAT" 2>/dev/null) || out=""
+fingerprint="" dedup="" line=""
+{ IFS= read -r fingerprint; IFS= read -r dedup; IFS= read -r line; } <<< "$out"
+
+# Small state in RAM: fingerprints of calls, and who has logged what.
+# Entries older than an hour go, at a session start and now and then.
+if mkdir -p "$STATE" 2>/dev/null; then
+  case "$line" in
+    *" session "*" start="*) find "$STATE" -mindepth 1 -mmin +60 -delete 2>/dev/null ;;
+    *) [ $((RANDOM % 200)) -ne 0 ] || find "$STATE" -mindepth 1 -mmin +60 -delete 2>/dev/null ;;
+  esac
+  # Only the first hook for the same outcome or guard decision writes.
+  if [ -n "$dedup" ] && [ "$dedup" != "-" ]; then
+    mkdir "$STATE/$dedup" 2>/dev/null || exit 0
+  fi
+  if [ -n "$fingerprint" ] && [ "$fingerprint" != "-" ]; then
+    fp=$(printf '%s' "$fingerprint" | sha1sum | cut -c1-20)
+    case "$line" in
+      *" wants "*" call="*)
+        call=${line#* call=}; call=${call%% *}
+        printf '%s' "$call" > "$STATE/req-$fp" 2>/dev/null ;;
+      *" asks-user "*)
+        call=$(cat "$STATE/req-$fp" 2>/dev/null)
+        case "$call" in ''|*[!A-Za-z0-9_-]*) line=${line/ call=\? / } ;; *) line=${line/ call=\? / call=$call } ;; esac ;;
+    esac
+  fi
+fi
+line=${line/ call=\? / }
 
 unreadable=0
 if [ -z "$line" ]; then
