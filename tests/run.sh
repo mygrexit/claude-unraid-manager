@@ -15,7 +15,9 @@ for cmd in socat flock perl python3 tmux jq logger; do
   command -v "$cmd" >/dev/null || { echo "tests/run.sh needs $cmd" >&2; exit 1; }
 done
 TMP=$(mktemp -d)
-trap 'stop_scan_server 2>/dev/null || true; rm -rf "$TMP"' EXIT
+# Background servers of the audit tests, if a test stops early.
+BG_PIDS=()
+trap 'stop_scan_server 2>/dev/null || true; kill "${BG_PIDS[@]}" 2>/dev/null || true; rm -rf "$TMP"' EXIT
 
 FAIL=0
 pass() { echo "  ok   $1"; }
@@ -898,8 +900,8 @@ AU="$TMP/audit"; mkdir -p "$AU"
 # Not in a subshell, so that AUDIT_RC survives: the line goes to $AU/line.
 audit_line() {
   : > "$AU/sink"
-  printf '%s' "$1" | CLAUDE_AUDIT_SINK="$AU/sink" bash "$ROOT/claude-audit" "${@:2}"
-  AUDIT_RC=$?
+  AUDIT_RC=0
+  printf '%s' "$1" | CLAUDE_AUDIT_SINK="$AU/sink" bash "$ROOT/claude-audit" "${@:2}" || AUDIT_RC=$?
   l=$(cat "$AU/sink")
 }
 expect_audit() {   # <description> <expected substring>  (in $l)
@@ -916,7 +918,7 @@ if [ "$AUDIT_RC" = 0 ] && [ "$(printf '%s\n' "$l" | wc -l)" = 1 ]; then pass "au
 
 audit_line "$pre"',"tool_name":"Write","tool_input":{"file_path":"/root/.claude/settings.json","content":"SECRET-CONTENT\nline2\n"}}'
 expect_audit "Write" "wants Write"
-expect_audit "Write" ":: /root/.claude/settings.json (21 chars, 3 lines)"
+expect_audit "Write" ":: /root/.claude/settings.json (21 chars, 2 lines)"
 expect_no_audit "Write" "SECRET-CONTENT"
 audit_line "$pre"',"tool_name":"Edit","tool_input":{"file_path":"/w/a.sh","old_string":"OLD-TEXT","new_string":"NEW\nTEXT"}}'
 expect_audit "Edit" ":: /w/a.sh (1 lines → 2 lines)"
@@ -939,8 +941,13 @@ audit_line '{"session_id":"s","hook_event_name":"PostToolUseFailure","tool_name"
 expect_audit "failed Read" "reason=\"File does not exist.\" :: /x"
 audit_line '{"session_id":"s","hook_event_name":"PostToolUseFailure","tool_name":"Bash","tool_use_id":"toolu_1","is_interrupt":true,"tool_input":{"command":"sleep 9"}}'
 expect_audit "interrupted" "failed Bash session=s call=toolu_1 interrupted :: sleep 9"
+# Every call gets its outcome, reads too: a prompt without one means "declined".
 audit_line '{"session_id":"s","hook_event_name":"PostToolUse","tool_name":"Read","tool_use_id":"toolu_1","tool_input":{"file_path":"/x"},"tool_response":{}}'
-if [ -z "$l" ] && [ "$AUDIT_RC" = 0 ]; then pass "audit: no 'done' line for a successful Read"; else fail "audit: Read done logged: $l"; fi
+expect_audit "done Read" "done Read session=s call=toolu_1 :: /x"
+audit_line "$pre"',"tool_name":"Monitor","tool_input":{"ws":{"url":"wss://example.org/feed"},"description":"watch"}}'
+expect_audit "Monitor websocket" ":: websocket wss://example.org/feed why=\"watch\""
+audit_line "$pre"',"tool_name":"Bash","tool_input":{"command":"docker run -d -p 8080:80 -u 99:100 nginx"}}'
+expect_audit "ports and ids are not secrets" ":: docker run -d -p 8080:80 -u 99:100 nginx"
 audit_line '{"session_id":"s","hook_event_name":"PermissionRequest","permission_mode":"default","tool_name":"Bash","tool_input":{"command":"docker stop plex"}}'
 expect_audit "prompt shown" "asks-user Bash session=s mode=manual :: docker stop plex"
 audit_line '{"session_id":"s","hook_event_name":"PermissionDenied","permission_mode":"auto","tool_name":"Bash","tool_use_id":"toolu_1","reason":"[Irreversible Local Destruction]","tool_input":{"command":"rm -rf /tmp/b"}}'
@@ -969,10 +976,19 @@ audit_line "$pre"',"tool_name":"Bash","tool_input":{"command":"echo '"$(head -c 
 expect_audit "long command keeps its end" "&& rm -rf /mnt/user/important"
 expect_audit "long command" "chars]…"
 if [ "${#l}" -lt 1000 ]; then pass "audit: long command cut (${#l} chars)"; else fail "audit: line too long: ${#l}"; fi
-
+# A huge heredoc (many lines, many redaction hits) stays far below the 5 s hook timeout.
+big=$({ echo 'cat > f <<EOF'; for i in $(seq 20000); do echo "line $i token=abc"; done; printf 'EOF'; } \
+  | jq -Rsc '{hook_event_name:"PreToolUse",tool_name:"Bash",tool_input:{command:.}}')
+start=$(date +%s%N)
+audit_line "$big"
+ms=$(( ($(date +%s%N) - start) / 1000000 ))
+if [ "$AUDIT_RC" = 0 ] && [ "$ms" -lt 2000 ] && [[ "$l" == *"chars]… "*"EOF" ]]; then pass "audit: 20000-line heredoc in ${ms} ms"; else fail "audit: heredoc rc $AUDIT_RC, ${ms} ms: ${l:0:200}"; fi
+# Multi-byte text: the line stays below the guardian's 4000 bytes and keeps its end.
+audit_line "$pre"',"tool_name":"Bash","tool_input":{"command":"echo '"$(printf '😀%.0s' $(seq 2000))"' ; rm -rf /mnt/user/important","description":"'"$(printf '🙂%.0s' $(seq 300))"'"}}'
+if [ "$(printf '%s' "$l" | LC_ALL=C wc -c)" -lt 3900 ] && [[ "$l" == *"; rm -rf /mnt/user/important why="* ]]; then pass "audit: multi-byte line under 3900 bytes, end kept"; else fail "audit: multi-byte: $(printf '%s' "$l" | LC_ALL=C wc -c) bytes"; fi
 echo "audit: failure handling"
 audit_line 'not json'
-if [ "$AUDIT_RC" = 0 ] && [[ "$l" == *"unreadable - :: hook input was not valid JSON (8 bytes)"* ]]; then pass "audit: unparsable input logged as such"; else fail "audit: unparsable: rc $AUDIT_RC $l"; fi
+if [ "$AUDIT_RC" = 1 ] && [[ "$l" == *"unreadable - :: hook input was not valid JSON (8 characters)"* ]]; then pass "audit: unparsable input logged as such, exit 1 (blocks before a tool call)"; else fail "audit: unparsable: rc $AUDIT_RC $l"; fi
 rc=0
 printf '%s' "$pre"',"tool_name":"Bash","tool_input":{"command":"ls"}}' | CLAUDE_AUDIT_SINK=/nonexistent/dir/sink bash "$ROOT/claude-audit" 2>"$AU/err" || rc=$?
 if [ "$rc" = 1 ] && [ ! -s "$AU/err" ]; then pass "audit: exit 1, quietly, when the line could not be written anywhere (onFailure block)"; else fail "audit: unwritable sink: rc $rc, $(cat "$AU/err")"; fi
@@ -1002,10 +1018,12 @@ with open(sys.argv[2], "ab", buffering=0) as f:
         f.write(s.recv(65536) + b"\n")
 ' "$GA/log.sock" "$GA/syslog" &
 SYSLOG_PID=$!
+BG_PIDS+=("$SYSLOG_PID")
 for _ in $(seq 50); do [ -S "$GA/log.sock" ] && break; sleep 0.1; done
 socat -t 5 "UNIX-LISTEN:$GA/audit.sock,fork,max-children=16,mode=0600,unlink-early" \
   "EXEC:env AUDIT_STATE=$GA/state AUDIT_SYSLOG_SOCKET=$GA/log.sock bash $ROOT/guardian-audit" 2>> "$GA/log" &
 GA_PID=$!
+BG_PIDS+=("$GA_PID")
 for _ in $(seq 50); do [ -S "$GA/audit.sock" ] && break; sleep 0.1; done
 printf '%s' "$pre"',"tool_name":"Bash","tool_input":{"command":"docker stop plex"}}' \
   | CLAUDE_AUDIT_SINK="$AU/sink" CLAUDE_AUDIT_SOCK="$GA/audit.sock" bash "$ROOT/claude-audit"
@@ -1013,24 +1031,32 @@ for _ in $(seq 30); do grep -q 'docker stop plex' "$GA/log" 2>/dev/null && grep 
 if grep -qE '^audit [0-9-]{10} [0-9:]{8} [0-9-]{10} [0-9:]{8} wants Bash .*:: docker stop plex$' "$GA/log"; then pass "guardian-audit: line in the guardian's log, with its own time"; else fail "guardian log: $(cat "$GA/log")"; fi
 if grep -q 'claude-audit.* wants Bash .*:: docker stop plex' "$GA/syslog"; then pass "guardian-audit: line in the syslog, tag claude-audit"; else fail "syslog: $(cat "$GA/syslog" 2>/dev/null)"; fi
 # Raw text straight to the socket, as anything in the manager could send it.
-printf 'forged \033[2J\033]0;t\007 \342\200\256bidi %s\nsecond line\n' "$(head -c 3000 /dev/zero | tr '\0' B)" | socat -u - "UNIX-CONNECT:$GA/audit.sock"
+printf 'forged \033[2J\033]0;t\007 \342\200\256bidi %s\nsecond line\n' "$(head -c 5000 /dev/zero | tr '\0' B)" | socat -u - "UNIX-CONNECT:$GA/audit.sock"
 for _ in $(seq 30); do grep -q 'not from claude-audit' "$GA/log" && break; sleep 0.1; done
-gl=$(grep 'not from claude-audit' "$GA/log")
-if [ -n "$gl" ] && ! printf '%s' "$gl" | LC_ALL=C grep -qP '[\x00-\x08\x0b-\x1f\x7f]|\xe2\x80\xae' && ! grep -q 'second line' "$GA/log" && [ "${#gl}" -lt 2100 ]; then
-  pass "guardian-audit: raw input marked, cleaned, one line, cut at 2000 bytes"
+gl=$(grep 'not from claude-audit' "$GA/log" || true)
+if [ -n "$gl" ] && ! printf '%s' "$gl" | LC_ALL=C grep -qP '[\x00-\x08\x0b-\x1f\x7f]|\xe2\x80\xae' && ! grep -q 'second line' "$GA/log" && [ "${#gl}" -lt 4100 ]; then
+  pass "guardian-audit: raw input marked, cleaned, one line, cut at 4000 bytes"
 else
   fail "guardian-audit raw input: $(grep -c . "$GA/log") lines, ${#gl} chars: ${gl:0:200}"
 fi
 kill "$GA_PID" "$SYSLOG_PID" 2>/dev/null; wait "$GA_PID" "$SYSLOG_PID" 2>/dev/null || true
 
-# Rate limit, deterministic: the state file says this second's budget is spent.
-ga() { printf '%s\n' "$1" | env AUDIT_STATE="$GA/rl" AUDIT_RATE=3 AUDIT_SYSLOG_SOCKET= bash "$ROOT/guardian-audit" 2>&1; }
-mkdir -p "$GA/rl"; echo "$(date +%s) 3 0" > "$GA/rl/rate"
-out=$(ga "claude-audit over the limit")
-if [ -z "$out" ] && [ "$(cut -d' ' -f3 "$GA/rl/rate")" = 1 ]; then pass "guardian-audit: over the rate limit, dropped and counted"; else fail "rate limit: '$out' $(cat "$GA/rl/rate")"; fi
-echo "1 3 4" > "$GA/rl/rate"
+# Rate limit, deterministic: the bucket file says the budget is spent.
+ga() { printf '%s\n' "$1" | env AUDIT_STATE="$GA/rl" AUDIT_RATE=3 AUDIT_BYTE_RATE=1000 AUDIT_SYSLOG_SOCKET= bash "$ROOT/guardian-audit" 2>&1; }
+mkdir -p "$GA/rl"; echo "$(date +%s%3N) 0 9000000 0" > "$GA/rl/bucket"
+out=$(ga "claude-audit over the line budget")
+if [ -z "$out" ] && [ "$(cut -d' ' -f4 "$GA/rl/bucket")" = 1 ]; then pass "guardian-audit: no lines left in the budget, dropped and counted"; else fail "line budget: '$out' $(cat "$GA/rl/bucket")"; fi
+echo "$(date +%s%3N) 9000000 50000 1" > "$GA/rl/bucket"
+out=$(ga "claude-audit $(head -c 200 /dev/zero | tr '\0' x)")
+if [ -z "$out" ] && [ "$(cut -d' ' -f4 "$GA/rl/bucket")" = 2 ]; then pass "guardian-audit: a long line over the byte budget is dropped"; else fail "byte budget: '$out' $(cat "$GA/rl/bucket")"; fi
+# A second later the line budget has 3 lines again; the drops are reported first.
+echo "$(( $(date +%s%3N) - 1000 )) 0 9000000 4" > "$GA/rl/bucket"
 out=$(ga "claude-audit next second")
-if [[ "$out" == *"rate limit: 4 audit lines dropped (more than 3 per second)"* ]] && [[ "$out" == *"next second"* ]]; then pass "guardian-audit: dropped lines reported with the next line"; else fail "rate limit report: $out"; fi
+if [[ "$out" == *"rate limit: 4 audit lines dropped (over 3 lines or 1000 bytes a second)"* ]] && [[ "$out" == *"next second"* ]]; then pass "guardian-audit: dropped lines reported with the next line"; else fail "rate limit report: $out"; fi
+# Steady use: a fresh bucket takes a burst of lines at once.
+rm -f "$GA/rl/bucket"
+n=0; for i in $(seq 30); do [ -n "$(ga "claude-audit burst $i")" ] && n=$((n + 1)); done
+if [ "$n" -ge 30 ]; then pass "guardian-audit: a burst of 30 lines gets through"; else fail "burst: only $n of 30"; fi
 gsw() { printf 'claude-audit %s\n' "$1" | env AUDIT_STATE="$GA/sw" AUDIT_SYSLOG_SOCKET="$GA/no-such.sock" bash "$ROOT/guardian-audit" 2>&1; }
 out="$(gsw first)
 $(gsw second)"

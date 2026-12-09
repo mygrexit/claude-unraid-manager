@@ -1,5 +1,6 @@
 #!/bin/bash
-# claude-guard — PreToolUse hook for the Bash tool.
+# claude-guard — PreToolUse hook for the Bash and Monitor tools (both run
+# shell commands; `.tool_input.command`).
 #
 # Permission deny rules only match the outermost command Claude writes, so
 # `Bash(mkfs*)` does not stop `host mkfs.ext4 /dev/sdb` or

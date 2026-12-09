@@ -39,11 +39,14 @@
 # claude-guard calls `claude-audit --guard <blocked|asks> <reason>` with the
 # same hook input, so its decision is in the log next to the call.
 #
-# Exit status: 0 when the line was written to at least one place, 1 otherwise.
-# PreToolUse registers it with onFailure "block": no record, no tool call.
+# Exit status: 0 when the line was written to at least one place, 1 otherwise
+# (also when the hook input was unreadable). PreToolUse registers it with
+# onFailure "block": no record, no tool call.
 #
 # Tests: CLAUDE_AUDIT_SINK replaces the Docker log, CLAUDE_AUDIT_SOCK the
-# guardian's socket.
+# guardian's socket. Installed (the image) both are fixed, and so is PATH:
+# Claude Code passes the `env` of every settings file to hooks, and a line in
+# a project's settings must not be able to send the log elsewhere.
 set -uo pipefail
 
 guard_decision=""
@@ -53,25 +56,36 @@ if [ "${1:-}" = "--guard" ]; then
   guard_reason=${3:-}
 fi
 
-SINK="${CLAUDE_AUDIT_SINK:-/proc/1/fd/1}"
-SOCK="${CLAUDE_AUDIT_SOCK:-${GUARDIAN_DIR:-/run/guardian}/audit.sock}"
+if [ "$(readlink -f "$0")" = /usr/local/bin/claude-audit ]; then
+  SINK=/proc/1/fd/1
+  SOCK=/run/guardian/audit.sock
+  PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+  unset LD_PRELOAD LD_LIBRARY_PATH
+else
+  SINK="${CLAUDE_AUDIT_SINK:-/proc/1/fd/1}"
+  SOCK="${CLAUDE_AUDIT_SOCK:-/run/guardian/audit.sock}"
+fi
 # Remote Control is connected while Claude Code sets this (v2.1.199+).
 RC=${CLAUDE_CODE_BRIDGE_SESSION_ID:+1}
 
-input=$(head -c 1048576)
+input=$(cat)
 
 # The jq program, in a quoted heredoc so that quotes in it need no escaping.
 read -r -d '' FORMAT <<'JQ'
   # One line, no control characters (C0, DEL, C1), no line or paragraph
-  # separators, no bidirectional overrides.
-  def clean: tostring
-    | gsub("[\\x{0}-\\x{1f}\\x{7f}-\\x{9f}\\x{2028}\\x{2029}\\x{200e}\\x{200f}\\x{202a}-\\x{202e}\\x{2066}-\\x{2069}]+"; " ");
+  # separators, no bidirectional marks: each becomes a space. Character by
+  # character (linear; a regex replace is quadratic in the number of
+  # matches), on at most 4000 characters.
+  def clean: tostring | .[0:4000] | explode
+    | map(if . < 32 or (. >= 127 and . <= 159) or . == 8206 or . == 8207 or . == 8232 or . == 8233
+             or (. >= 8234 and . <= 8238) or (. >= 8294 and . <= 8297) then 32 else . end)
+    | implode;
   def redact:
     gsub("(?<a>[a-zA-Z][a-zA-Z0-9+.-]*://)[^/@\\s:]+:[^/@\\s]+@"; "\(.a)[redacted]@")
     | gsub("(?i)(?<k>authorization|token|secret|passw(or)?d|passwd|api[_-]?key|apikey|access[_-]?key|private[_-]?key|client[_-]?secret)(?<s>[\"']?\\s*[=:]\\s*[\"']?)(?<v>(bearer|basic)\\s+)?[^\\s\"'&;|,]+"; "\(.k)\(.s)\(.v // "")[redacted]")
     | gsub("(?i)(?<k>(^|\\s)--?[a-z-]*(token|secret|passw(or)?d|passwd|api[_-]?key|apikey)\\s+)[\"']?[^\\s\"'&;|]+[\"']?"; "\(.k)[redacted]")
     | gsub("(?i)(?<k>\\b(bearer|basic)\\s+)[A-Za-z0-9._~+/=-]{8,}"; "\(.k)[redacted]")
-    | gsub("(?<o>(^|\\s)(-u|--user|-p|--password|--passwd)[ =])[^\\s:]*:[^\\s]+"; "\(.o)[redacted]")
+    | gsub("(?<o>(^|\\s)(-u|--user)[ =])(?![0-9]+:[0-9]+(\\s|$))[^\\s:]+:[^\\s]+"; "\(.o)[redacted]")
     | gsub("\\b(sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[abpr]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,})"; "[redacted]");
   # Long text keeps its start and its end (the end of a command can matter
   # as much as its start), with the number of characters left out.
@@ -79,7 +93,8 @@ read -r -d '' FORMAT <<'JQ'
     then .[0:($n * 3 / 4 | floor)] + " …[" + ((length - $n) | tostring) + " chars]… " + .[(length - ($n / 4 | floor)):]
     else . end;
   def short($n): if length > $n then .[0:$n] + "…" else . end;
-  def lines: if type == "string" then (split("\n") | length) else 0 end;
+  def lines: if type != "string" or . == "" then 0
+    else (split("\n") | length) - (if endswith("\n") then 1 else 0 end) end;
   def q: "\"" + (clean | redact | short(160) | gsub("\""; "'")) + "\"";
 
   (.tool_input // {}) as $i
@@ -88,7 +103,8 @@ read -r -d '' FORMAT <<'JQ'
   | (if ($i | type) == "object" then $i else {} end) as $i
 
   # What the call is about.
-  | (if $tool == "Bash" or $tool == "Monitor" then ($i.command // "")
+  | (if $tool == "Bash" then ($i.command // "")
+     elif $tool == "Monitor" then ($i.command // (if ($i.ws | type) == "object" then "websocket " + ($i.ws.url // "") else null end) // "")
      elif $tool == "Write" then "\($i.file_path // "") (\($i.content // "" | length) chars, \($i.content | lines) lines)"
      elif $tool == "Edit" then "\($i.file_path // "") (\($i.old_string | lines) lines → \($i.new_string | lines) lines\(if $i.replace_all then ", every occurrence" else "" end))"
      elif $tool == "MultiEdit" then "\($i.file_path // "") (\($i.edits // [] | length) edits)"
@@ -128,11 +144,7 @@ read -r -d '' FORMAT <<'JQ'
      elif $ev == "ConfigChange" then "config"
      else ($ev | ascii_downcase) end) as $word
 
-  # Successful read-only calls add nothing to the "wants" line before them.
-  | if $word == "done" and ($tool | test("^(Read|Glob|Grep|LS|ToolSearch|WebSearch|TodoWrite|TaskList|TaskGet|TaskOutput)$"))
-    then "-" else
-
-  ({"default": "manual", "acceptEdits": "accept-edits", "bypassPermissions": "bypass",
+  | ({"default": "manual", "acceptEdits": "accept-edits", "bypassPermissions": "bypass",
       "dontAsk": "dont-ask"}[.permission_mode // ""] // .permission_mode) as $mode
 
   | [ "claude-audit",
@@ -154,29 +166,40 @@ read -r -d '' FORMAT <<'JQ'
       (if ($ev == "UserPromptSubmit" or $ev == "SessionStart") and $rc == "1" then "remote-control=connected" else empty end),
       (if $ev == "ConfigChange" then "source=" + (.source // "?" | clean) else empty end),
       (if $ev == "ConfigChange" then ":: " + (.file_path // "" | clean | redact | cut(300))
-       elif $tool != "" then ":: " + ($what | tostring | clean | redact | cut(700)) + $why
+       elif $tool != "" then ":: " + ($what | tostring | length as $total
+         # A huge command is first cut to its start and end, so that the
+         # work below stays small; the count left out refers to the original.
+         | (if $total > 3000 then .[0:2000] + " " + .[-1000:] else . end)
+         | clean | redact
+         | if length > 700 then .[0:525] + " …[" + ((([$total, length] | max) - 700) | tostring) + " chars]… " + .[-175:] else . end)
+         + $why
        else empty end)
     ] | join(" ")
-  end
 JQ
 
 line=$(printf '%s' "$input" | jq -r \
   --arg guard "$guard_decision" --arg greason "$guard_reason" --arg rc "${RC:-}" \
   "$FORMAT" 2>/dev/null) || line=""
 
+unreadable=0
 if [ -z "$line" ]; then
-  line="claude-audit $(date '+%Y-%m-%d %H:%M:%S') unreadable - :: hook input was not valid JSON (${#input} bytes)"
+  line="claude-audit $(date '+%Y-%m-%d %H:%M:%S') unreadable - :: hook input was not valid JSON (${#input} characters)"
+  unreadable=1
 fi
-
-[ "$line" = "-" ] && exit 0
+# At most 3900 bytes: a pipe write of up to 4096 bytes is atomic (lines of
+# parallel calls do not interleave), and the guardian reads up to 4000. The
+# limits above keep a normal line well below this.
+line=$(LC_ALL=C; printf '%s' "${line:0:3900}")
 
 written=1
-# The Docker log of this container. A pipe write of up to 4 KB is atomic, so
-# lines of parallel calls do not interleave.
-printf '%s\n' "${line:0:4000}" 2>/dev/null >> "$SINK" && written=0
+# The Docker log of this container.
+printf '%s\n' "$line" 2>/dev/null >> "$SINK" && written=0
 # The guardian's copy, which Claude cannot erase. Short timeout: a guardian
 # that hangs must not hold up the tool call.
 if [ -S "$SOCK" ]; then
-  printf '%s\n' "${line:0:4000}" | timeout 2 socat -u - "UNIX-CONNECT:$SOCK" 2>/dev/null && written=0
+  printf '%s\n' "$line" | timeout 2 socat -u - "UNIX-CONNECT:$SOCK" 2>/dev/null && written=0
 fi
+# Unreadable input is a failure too: before a tool call (onFailure "block")
+# nothing runs that the log could not name.
+[ "$unreadable" = 0 ] || exit 1
 exit $written

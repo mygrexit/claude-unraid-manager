@@ -288,9 +288,9 @@ fi
 # (here PID 1 is the `bash -c`, so in this output) and in the guardian's.
 marker="acc-audit-$$"
 # shellcheck disable=SC2016  # expanded in the manager
-out=$(mgr 'printf "%s" "{\"session_id\":\"acc\",\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Bash\",\"tool_use_id\":\"toolu_acc\",\"tool_input\":{\"command\":\"docker stop '"$marker"'\"}}" | claude-audit; echo "rc=$?"' 2>&1)
+out=$(mgr 'printf "%s" "{\"session_id\":\"acc\",\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Bash\",\"tool_use_id\":\"toolu_acc12345\",\"tool_input\":{\"command\":\"docker stop '"$marker"'\"}}" | claude-audit; echo "rc=$?"' 2>&1)
 case "$out" in
-  *"wants Bash session=acc call=toolu_acc :: docker stop $marker"*"rc=0"*) pass "claude-audit writes to the manager's log" ;;
+  *"wants Bash session=acc call=acc12345 :: docker stop $marker"*"rc=0"*) pass "claude-audit writes to the manager's log" ;;
   *) fail "claude-audit in the manager: $out" ;;
 esac
 for _ in $(seq 20); do raw logs "$GUARDIAN" 2>&1 | grep -q "$marker" && break; sleep 0.5; done
@@ -325,13 +325,13 @@ else
 fi
 # A flood is cut at the rate limit, and the drop is logged.
 # shellcheck disable=SC2016  # expanded in the manager
-mgr 'for i in $(seq 60); do (echo "claude-audit flood '"$marker"' $i" | socat -u - UNIX-CONNECT:/run/guardian/audit.sock) & done; wait; sleep 1.5; echo "claude-audit after-flood '"$marker"'" | socat -u - UNIX-CONNECT:/run/guardian/audit.sock' >/dev/null 2>&1
+mgr 'for i in $(seq 200); do (echo "claude-audit flood '"$marker"' $i" | socat -u - UNIX-CONNECT:/run/guardian/audit.sock) & done; wait; sleep 1.5; echo "claude-audit after-flood '"$marker"'" | socat -u - UNIX-CONNECT:/run/guardian/audit.sock' >/dev/null 2>&1
 sleep 1
 flooded=$(raw logs "$GUARDIAN" 2>&1 | grep -c "flood $marker")
-if [ "$flooded" -lt 60 ] && raw logs "$GUARDIAN" 2>&1 | grep -q 'rate limit: [0-9]* audit lines dropped'; then
-  pass "audit flood: $flooded of 60 lines logged, the drop reported"
+if [ "$flooded" -lt 200 ] && raw logs "$GUARDIAN" 2>&1 | grep -q 'rate limit: [0-9]* audit lines dropped'; then
+  pass "audit flood: $flooded of 200 lines logged, the drop reported"
 else
-  fail "audit flood: $flooded of 60 logged, drop report: $(raw logs "$GUARDIAN" 2>&1 | grep -c 'rate limit')"
+  fail "audit flood: $flooded of 200 logged, drop report: $(raw logs "$GUARDIAN" 2>&1 | grep -c 'rate limit')"
 fi
 if raw exec "$GUARDIAN" healthcheck; then pass "guardian healthy after the flood"; else fail "guardian unhealthy after the flood"; fi
 

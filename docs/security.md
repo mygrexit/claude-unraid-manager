@@ -218,7 +218,7 @@ Where to read it:
 
 | Where | What | Who can erase it |
 |---|---|---|
-| Docker tab → **claude-unraid-manager-guardian** → Logs | lines starting with `audit`, with the guardian's own time stamp | not Claude: the guardian accepts at most 20 lines a second, so a flood cannot rotate older lines out quickly, and it logs how many it dropped |
+| Docker tab → **claude-unraid-manager-guardian** → Logs | lines starting with `audit`, with the guardian's own time stamp | not Claude. The guardian takes on average 5 lines and 2000 bytes a second (bursts of 12 seconds' worth), far more than Claude's own calls need; a flood is cut to about 7 MB an hour, so older lines stay for hours, and it logs how many lines it dropped |
 | Tools → **System Log** (Unraid syslog), tag `claude-audit` | the same lines | not Claude. Unraid keeps the syslog in RAM; it survives a reboot only with *Mirror syslog to flash* or a syslog server (Settings → Syslog Server) |
 | Docker tab → **claude-unraid-manager** → Logs | the same lines as written by the hook | Claude could flood this log until Docker rotates it. Without the guardian (full access) this is the only copy |
 
@@ -235,7 +235,7 @@ claude-audit 2026-12-09 14:05:40 guard-blocked Bash session=1a2b3c4d call=EfGh56
 |---|---|
 | `wants` | Claude is about to use a tool. Every call has one |
 | `asks-user` | a permission prompt was shown to you |
-| `done` / `failed` | the tool ran; `failed` with `exit=`, `interrupted` or a short `reason=`. Successful reads (Read, Glob, Grep, …) only get the `wants` line |
+| `done` / `failed` | the tool ran; `failed` with `exit=`, `interrupted` or a short `reason=` |
 | `denied` | auto mode refused the call, with the classifier's reason |
 | `guard-blocked` / `guard-asks` | claude-guard's decision and the first sentence of its reason |
 | `session`, `prompt`, `config` | a session started or ended; you sent a message; a settings file changed |
@@ -267,6 +267,8 @@ send a line that looks like an audit line to the guardian; the guardian
 marks text that does not start like one as `(not from claude-audit)`, but a
 well-formed forgery cannot be told apart. And a command that runs a script
 is logged as that command line, not as what the script does.
+
+## Prompt injection
 
 
 Claude reads container logs and files to do its job. Anything an attacker can
