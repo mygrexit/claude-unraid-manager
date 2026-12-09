@@ -35,6 +35,9 @@ Remove the Guardian path and add a path /var/run/docker.sock → /var/run/docker
 **Beta**
 Tested on the author's two Unraid 7.3.3 servers (ZFS pools). Needs an Anthropic account: a claude.ai subscription (also for the phone) or an API key. The author accepts no liability for data loss or misconfiguration.</Overview>
   <Changes>
+### 0.2.0-beta.3 (2026-12-09)
+- Guardian template without an environment variable in Extra Parameters; the image now sets it. Nothing changes in this container.
+
 ### 0.2.0-beta.2 (2026-12-09)
 - Permission prompts in plain words: the description says what changes, on what, what you will notice and whether it can be undone. The guard's reasons say what to check. With Language set, both come in that language.
 - User Scripts in CLAUDE.md: descriptions without HTML, and the cron line only for custom schedules. From drxen00's fork.

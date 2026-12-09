@@ -114,6 +114,9 @@ if [ -S "$SOCKDIR/docker.sock" ] && [ -S "$SOCKDIR/scan.sock" ]; then pass "guar
 net=$(raw inspect -f '{{.HostConfig.NetworkMode}}' "$GUARDIAN")
 if [ "$net" = none ]; then pass "guardian has no network"; else fail "guardian network mode: $net"; fi
 if raw exec "$GUARDIAN" healthcheck; then pass "guardian healthcheck"; else fail "guardian healthcheck fails"; fi
+# With --pid=host tini is not PID 1; the image's `tini -s` makes it the
+# subreaper, so the template needs no TINI_SUBREAPER variable.
+if raw logs "$GUARDIAN" 2>&1 | grep -q 'registered as a child subreaper'; then fail "tini is not the subreaper: $(raw logs "$GUARDIAN" 2>&1 | grep -m1 subreaper)"; else pass "tini is the guardian's subreaper"; fi
 # shellcheck disable=SC2016  # expanded inside the guardian
 filter_status=$(raw exec "$GUARDIAN" sh -c 'grep -E "^(CapEff|CapBnd|NoNewPrivs)" "/proc/$(pgrep -P "$(cat /dev/shm/claude-guardian.pid)" -x socket-proxy)/status"' 2>&1)
 case "$filter_status" in

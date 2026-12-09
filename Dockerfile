@@ -72,5 +72,8 @@ LABEL org.opencontainers.image.source="https://github.com/mygrexit/claude-unraid
       org.opencontainers.image.description="Claude Code as an Unraid system manager" \
       org.opencontainers.image.licenses="MIT"
 
-ENTRYPOINT ["/usr/bin/tini", "--"]
+# -s: tini registers as child subreaper. The guardian runs with --pid=host,
+# where tini is not PID 1; without it, orphaned scan processes would be
+# reparented to the host's init instead of being reaped here. Harmless as PID 1.
+ENTRYPOINT ["/usr/bin/tini", "-s", "--"]
 CMD ["/usr/local/bin/entrypoint.sh"]
