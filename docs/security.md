@@ -108,10 +108,14 @@ Claude's reach. When they start to differ it writes a `guardian changed` line
 to the audit log (not subject to the rate limit), again every hour while
 they do, and `guardian restored` when they match again. Lines sent to the
 socket that start with `guardian` are marked `(not from claude-audit)`, so
-Claude cannot forge these. A package installed with `apt`
-adds files to `/usr/bin` and `/usr/lib`; that alone is not reported, an
-upgraded one is. While the two containers run different images (one updated,
-the other not yet), the check pauses and says so once.
+Claude cannot forge these.
+
+A package installed with `apt` adds files to `/usr/bin` and `/usr/lib`; new
+files there are not reported, an upgraded one is. Such an install also
+rebuilds the library cache (`ld.so.cache`); if that is all that changed, a
+single `guardian noted` line says so in plain words. While the two containers
+run different images (one updated, the other not yet), the check pauses and
+says so once, and says so again when it resumes.
 
 **Robustness:** the file check restarts itself a minute after it stops, and
 the guardian's other services keep running meanwhile. If the filter, the scan
@@ -261,10 +265,13 @@ claude-audit 2026-12-09 14:05:40 guard-blocked Bash session=1a2b3c4d call=EfGh56
 | `wants` | Claude is about to use a tool. Every call has one |
 | `asks-user` | a permission prompt was shown to you |
 | `done` / `failed` | the tool ran; `failed` with `exit=`, `interrupted` or a short `reason=` |
+| `started` | the tool runs on in the background (a subagent, a background command); its result comes back later as `prompt … call=<same id> source=background-result` |
 | `denied` | auto mode refused the call, with the classifier's reason |
 | `guard-blocked` / `guard-asks` | claude-guard's decision and the first sentence of its reason |
 | `session`, `prompt`, `config` | a session started or ended; you sent a message; a settings file changed, or the container started (audit log on or off) or is stopping |
 | `guardian changed` / `guardian restored` | from the guardian's file check: files the audit log and the guard rely on differ from the image, or match it again |
+| `guardian noted` | only the library cache changed, usually because a package was installed in the container (said once) |
+| `guardian watch` | the file check paused (the two containers run different images) or resumed, or stopped and restarts |
 
 A `wants` with `asks-user` and no `done` or `failed` after it is a call you
 declined (no hook reports your answer directly). `call=` links the lines of

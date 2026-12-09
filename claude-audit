@@ -162,12 +162,22 @@ read -r -d '' FORMAT <<'JQ'
          else "reason=" + ($e | split("\n")[0] | q) end
      else "" end) as $failure
 
+  # A tool that runs on in the background (a subagent, Bash with
+  # run_in_background): PostToolUse marks its start, not its end. Its result
+  # comes back later as a message (<task-notification>) that names the call.
+  | ((.tool_response | type) == "object"
+     and ((.tool_response.isAsync? == true) or (.tool_response.status? == "async_launched")
+          or ((.tool_response.backgroundTaskId? // "") | tostring) != "")) as $async
+  | (if $ev == "UserPromptSubmit" and ((.prompt // "") | tostring | test("^\\s*<task-notification>"))
+     then ((.prompt | tostring | capture("<tool-use-id>(?<id>[A-Za-z0-9_-]+)</tool-use-id>").id // "?") | .[-8:])
+     else "" end) as $notified
+
   | (if $guard != "" then "guard-" + $guard
      elif $ev == "SessionStart" or $ev == "SessionEnd" then "session"
      elif $ev == "UserPromptSubmit" then "prompt"
      elif $ev == "PreToolUse" then "wants"
      elif $ev == "PermissionRequest" then "asks-user"
-     elif $ev == "PostToolUse" then (if $failure != "" then "failed" else "done" end)
+     elif $ev == "PostToolUse" then (if $failure != "" then "failed" elif $async then "started" else "done" end)
      elif $ev == "PostToolUseFailure" then "failed"
      elif $ev == "PermissionDenied" then "denied"
      elif $ev == "ConfigChange" then "config"
@@ -182,7 +192,8 @@ read -r -d '' FORMAT <<'JQ'
       (if $tool != "" then ($tool | clean | short(60)) else "-" end),
       "session=" + ((.session_id // "-") | tostring | .[0:8]),
       (if .tool_use_id then "call=" + (.tool_use_id | tostring | .[-8:])
-       elif $ev == "PermissionRequest" then "call=\u0001" else empty end),
+       elif $ev == "PermissionRequest" then "call=\u0001"
+       elif $notified != "" then "call=" + $notified else empty end),
       (if .agent_type then "agent=" + (.agent_type | clean | short(40)) else empty end),
       (if $mode then "mode=" + ($mode | clean) else empty end),
       (if .duration_ms != null then "took=" + (if .duration_ms < 1000 then (.duration_ms | floor | tostring) + "ms" else ((.duration_ms / 100 | round) / 10 | tostring) + "s" end) else empty end),
@@ -192,6 +203,7 @@ read -r -d '' FORMAT <<'JQ'
       (if $ev == "SessionStart" then "start=" + (.source // "?" | clean) else empty end),
       (if $ev == "SessionStart" and .model then "model=" + (.model | clean | short(60)) else empty end),
       (if $ev == "SessionEnd" then "end=" + (.reason // "?" | clean) else empty end),
+      (if $notified != "" then "source=background-result" else empty end),
       (if $ev == "UserPromptSubmit" then "chars=" + ((.prompt // "") | length | tostring) else empty end),
       (if ($ev == "UserPromptSubmit" or $ev == "SessionStart") and $rc == "1" then "remote-control=connected" else empty end),
       (if $ev == "ConfigChange" then "source=" + (.source // "?" | clean) else empty end),

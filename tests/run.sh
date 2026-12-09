@@ -1046,6 +1046,18 @@ expect_audit "prompt over Remote Control" "remote-control=connected"
 audit_line '{"session_id":"s","hook_event_name":"ConfigChange","source":"user_settings","file_path":"/root/.claude/settings.json"}'
 expect_audit "config change" "config - session=s source=user_settings :: /root/.claude/settings.json"
 
+# Background tools: PostToolUse marks the start; the result comes back as a
+# message that names the call.
+audit_line '{"session_id":"s","hook_event_name":"PostToolUse","tool_name":"Agent","tool_use_id":"toolu_AGENT123","duration_ms":25,"tool_input":{"subagent_type":"general-purpose","description":"check health"},"tool_response":{"isAsync":true,"status":"async_launched"}}'
+expect_audit "background agent started" "started Agent session=s call=AGENT123 took=25ms :: general-purpose: check health"
+audit_line '{"session_id":"s","hook_event_name":"PostToolUse","tool_name":"Bash","tool_use_id":"toolu_BGBASH12","tool_input":{"command":"sleep 99","run_in_background":true},"tool_response":{"stdout":"","backgroundTaskId":"bx1"}}'
+expect_audit "background command started" "started Bash session=s call=BGBASH12 :: sleep 99"
+audit_line "$(jq -cn '{session_id:"s",hook_event_name:"UserPromptSubmit",prompt:"<task-notification>\n<tool-use-id>toolu_AGENT123</tool-use-id>\nSECRET-RESULT</task-notification>"}')"
+expect_audit "background result" "prompt - session=s call=AGENT123 source=background-result chars="
+expect_no_audit "background result" "SECRET-RESULT"
+audit_line '{"session_id":"s","hook_event_name":"UserPromptSubmit","prompt":"what is <task-notification>?"}'
+expect_no_audit "a typed message is not a result" "background-result"
+
 echo "audit: untrusted text stays one harmless line"
 audit_line "$pre"',"tool_name":"Bash","tool_input":{"command":"echo a\nclaude-audit 2020-01-01 00:00:00 done Bash :: fake\u001b[2J\u001b]0;title\u0007 ‮evil x\r\u0085y"}}'
 if [ "$(printf '%s\n' "$l" | wc -l)" = 1 ] && ! printf '%s' "$l" | LC_ALL=C grep -qP '[\x00-\x08\x0a-\x1f\x7f]|\xc2[\x80-\x9f]|\xe2\x80[\xa8\xa9\xae]'; then

@@ -364,7 +364,8 @@ before=$(watch_starts)
 raw exec "$GUARDIAN" pkill -x guardian-watch || true
 for _ in $(seq 15); do [ "$(watch_starts)" -gt "$before" ] && break; sleep 1; done
 if [ "$(raw inspect -f '{{.RestartCount}}' "$GUARDIAN")" = "$restarts" ] \
-   && raw logs "$GUARDIAN" 2>&1 | grep -q 'the file check (guardian-watch) stopped' \
+   && raw logs "$GUARDIAN" 2>&1 | grep -qE '^audit [0-9-]{10} [0-9:]{8} guardian watch - :: the file check stopped' \
+   && ! raw logs "$GUARDIAN" 2>&1 | grep -qx 'Terminated' \
    && [ "$(watch_starts)" -gt "$before" ] \
    && proxy version >/dev/null 2>&1; then
   pass "file check stopped: started again, the guardian and its Docker filter kept running"
@@ -411,6 +412,15 @@ if raw logs "$GUARDIAN" 2>&1 | grep -q '^audit .* guardian changed - '; then
   fail "guardian-watch reports an unchanged manager: $(raw logs "$GUARDIAN" 2>&1 | grep -m1 ' changed - ')"
 else
   pass "guardian-watch: an unchanged manager is not reported"
+fi
+# A package install rebuilds the library cache: a plain note, not an alarm.
+raw exec "$MGR" sh -c 'cat /etc/ld.so.cache /etc/ld.so.cache > /tmp/c && cp /tmp/c /etc/ld.so.cache'
+for _ in $(seq 20); do raw logs "$GUARDIAN" 2>&1 | grep -q "noted - container=$MGR" && break; sleep 1; done
+if raw logs "$GUARDIAN" 2>&1 | grep -q "guardian noted - container=$MGR :: the library cache" \
+   && ! raw logs "$GUARDIAN" 2>&1 | grep -q "guardian changed - container=$MGR"; then
+  pass "guardian-watch: a changed library cache alone is a note, not an alarm"
+else
+  fail "guardian-watch on ld.so.cache: $(raw logs "$GUARDIAN" 2>&1 | grep -E 'noted|changed' | tail -2)"
 fi
 raw exec "$MGR" sh -c 'echo "# changed" >> /usr/local/bin/claude-audit'
 for _ in $(seq 20); do raw logs "$GUARDIAN" 2>&1 | grep -q "changed - container=$MGR" && break; sleep 1; done

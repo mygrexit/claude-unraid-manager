@@ -96,9 +96,14 @@ children+=($!)
 # stops, it is started again a minute later, and the Docker filter, the scan
 # and the audit log keep running.
 case "${GUARDIAN_WATCH_INTERVAL:-}" in ''|0|*[!0-9]*) restart_after=60 ;; *) restart_after=$GUARDIAN_WATCH_INTERVAL ;; esac
+# Started in the background and waited for, so that a kill is not reported
+# as a bare "Terminated" line; the stop goes into the audit log as well.
 ( while :; do
-    GUARDIAN_DOCKER_SOCK="$RAW" /usr/local/bin/guardian-watch
-    echo "guardian: the file check (guardian-watch) stopped with exit code $?; starting it again in $restart_after s." >&2
+    GUARDIAN_DOCKER_SOCK="$RAW" /usr/local/bin/guardian-watch &
+    wait $!; rc=$?
+    printf 'claude-audit %s watch - :: the file check stopped (exit code %s); starting it again in %s s\n' \
+      "$(date '+%Y-%m-%d %H:%M:%S')" "$rc" "$restart_after" \
+      | GUARDIAN_AUDIT_UNLIMITED=1 /usr/local/bin/guardian-audit
     sleep "$restart_after"
   done ) &
 watcher=$!

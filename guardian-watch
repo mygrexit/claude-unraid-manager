@@ -106,7 +106,10 @@ while :; do
       [ -e "$STATE/$key.other-image" ] || { : > "$STATE/$key.other-image"; say "watch - container=$name :: runs another image than the guardian; audit and guard files are not compared until both are updated"; }
       continue
     fi
-    rm -f "$STATE/$key.other-image"
+    if [ -e "$STATE/$key.other-image" ]; then
+      rm -f "$STATE/$key.other-image"
+      say "watch - container=$name :: same image as the guardian again; audit and guard files are compared again"
+    fi
     diff=$(timeout 300 "$0" --compare / "/proc/$pid/root"); rc=$?
     [ "$rc" -ne 124 ] || diff="the check took longer than 5 minutes"
     [ -d "/proc/$pid/root/usr" ] || continue   # stopped meanwhile
@@ -117,7 +120,11 @@ while :; do
       first=$(printf '%s\n' "$diff" | head -5 | paste -sd ',' | sed 's/,/, /g')
       [ "$n" -le 5 ] || first="$first, … ($n in all)"
       last=$(cat "$STATE/$key.said" 2>/dev/null || echo 0)
-      if [ "$diff" != "$before" ] || [ $(( now - last )) -ge 3600 ]; then
+      if [ "$diff" = "changed etc/ld.so.cache" ]; then
+        # Only the library cache: every package with a library (apt) rebuilds
+        # it. Said once, in plain words; the files themselves are unchanged.
+        [ "$diff" = "$before" ] || say "noted - container=$name :: the library cache (etc/ld.so.cache) changed, usually because a package was installed in the container; the audit and guard files themselves are unchanged"
+      elif [ "$diff" != "$before" ] || [ $(( now - last )) -ge 3600 ]; then
         say "changed - container=$name :: files the audit log and the guard rely on differ from the image, so both may be off: $first"
         echo "$now" > "$STATE/$key.said"
       fi
