@@ -13,8 +13,8 @@ What each layer actually enforces:
 | Guardian has no network; its sockets are only mounted into this container, read-only | Docker (`--network none`, bind mounts) | **Yes** |
 | `/host/boot` read-only, no shares mounted | Docker bind mounts | **Yes behind the guardian** (nothing can start a container that mounts more); **no** with the raw socket |
 | Permission prompts | Claude Code, inside the container | No: a setting Claude's own user can change |
-| `claude-guard` hook | text match on the command | No: variables or a script written first get past it |
-| Audit log (`claude-audit` hook) | a hook writes one line per tool call; the guardian keeps a copy | Records, does not prevent. Old lines in the guardian's log and the syslog are out of Claude's reach; future lines can be switched off, but the call that does it is logged first |
+| `claude-guard` hook | text match on the command (and on the target path of `Write`/`Edit` for its own and the audit log's files) | No: variables or a script written first get past it |
+| Audit log (`claude-audit` hook) | a hook writes one line per tool call; the guardian keeps a copy | Records, does not prevent. Old lines in the guardian's log and the syslog are out of Claude's reach; future lines can be switched off, but the guard asks you first and the call that does it is logged |
 | `CLAUDE.md` rules | the model | No |
 
 **The raw Docker socket is equivalent to root access on the host.** Any container
@@ -35,7 +35,7 @@ the start log says so.
 
 **claude-unraid-manager-guardian** (`unraid-template-guardian.xml`) is the
 same image as claude-unraid-manager, started with `guardian` instead of
-Claude. It holds the real Docker socket and gives claude-unraid-manager two
+Claude. It holds the real Docker socket and gives claude-unraid-manager three
 unix sockets in `/var/run/claude-guardian` on the host (RAM, recreated each
 start, mode 0600), which only claude-unraid-manager mounts, read-only:
 
@@ -92,9 +92,16 @@ interfaces.
   only ask for a scan: one word is read from the connection and ignored, and
   the script is fixed in the image.
 
-**Robustness:** if the filter or the scan service stops, the guardian exits
-and Docker restarts it (`--restart unless-stopped`); a healthcheck watches
-both sockets. At boot Unraid starts containers in the Docker tab's order, so
+**`audit.sock`: the audit log's second copy.** claude-unraid-manager's
+`claude-audit` hook sends each line here; the guardian writes it to its own
+log and to the Unraid syslog, with its own time stamp, cleaned of control
+characters, cut at 4000 bytes and rate limited (see [Audit log](#audit-log)).
+Nothing is read back: Claude can add lines but not change or erase the ones
+already written.
+
+**Robustness:** if the filter, the scan service or the audit log service
+stops, the guardian exits and Docker restarts it (`--restart unless-stopped`);
+a healthcheck watches all three sockets. At boot Unraid starts containers in the Docker tab's order, so
 keep the guardian above claude-unraid-manager. If it comes up later anyway,
 claude-unraid-manager waits up to a minute at start, then starts Claude and
 rewrites `CLAUDE.md` as soon as the guardian is reachable.

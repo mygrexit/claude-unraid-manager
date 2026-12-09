@@ -21,6 +21,7 @@ Claude Code as your Unraid administrator: it looks after containers, storage, VM
 - Reaches Docker only through the guardian, a separate app: list, logs, start, stop, restart. Everything else is refused, including inspect, which would show passwords.
 - Boot drive read-only, no shares mounted. More access only if you add it.
 - Risky commands always ask, with a reason. Formatting and wiping disks is blocked.
+- Every action Claude takes goes into an audit log, kept by the guardian where Claude cannot erase it.
 
 **Setup**
 1. Install claude-unraid-manager-guardian first, autostart on, and drag it above this container in the Docker tab.

@@ -197,7 +197,8 @@ device) are blocked by a guard hook even if you say yes; if you really want one
 of those, do it yourself from the Unraid terminal. Some prompts carry an
 extra line starting with `claude-guard:` (for example *downloads a program
 from the internet and runs it right away, unseen*). That is the guard telling
-you why this command deserves a second look; it appears in every permission mode. If a command
+you why this command deserves a second look; it appears in every permission mode. It also
+asks before anything changes the audit log or the guard themselves. If a command
 like that came out of a container log or a file Claude just read, be
 suspicious: that is exactly how an attacker would try to use Claude.
 
