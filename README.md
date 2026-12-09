@@ -85,7 +85,7 @@ anyway, guardian or not.
 - [docs/usage.md](docs/usage.md): attaching, re-login, a `claude-unraid` host
   command, environment variables, your own `CLAUDE.md` rules, building the image
 - [docs/security.md](docs/security.md): what is enforced where, the guardian,
-  mounts, guard hook, prompt injection
+  mounts, guard hook, audit log, prompt injection
 
 ## Disclaimer
 

@@ -4,7 +4,7 @@
 # Starts the guardian exactly as unraid-template-guardian.xml configures it
 # (network, privileged, extra parameters, post arguments, every variable and
 # path), with the image under test, and checks against a real Docker daemon:
-#   - the guardian creates both sockets, reports healthy, runs its Docker
+#   - the guardian creates its three sockets, reports healthy, runs its Docker
 #     filter without capabilities, ignores SP_* variables (they could add
 #     rules), and comes back after its filter dies
 #   - container list, logs, stats, start, stop, restart work
@@ -14,6 +14,9 @@
 #   - the manager image reaches the guardian through a read-only mount,
 #     reports proxy mode, refuses `host`, gets a host scan (`host-status`,
 #     CLAUDE.md) and cannot write to the guardian's directory
+#   - the audit log: the manager's claude-audit hook reaches the guardian's
+#     log and the host's syslog; raw text on the socket is cleaned and
+#     marked; a flood is cut at the rate limit
 # Needs Docker and python3 (template parsing). Used by CI; safe on a dev box:
 # it only creates and removes containers named cum-acc-*.
 set -uo pipefail
@@ -109,8 +112,8 @@ echo "guardian: docker ${args[*]} $IMAGE ${post[*]}"
 if ! raw "${args[@]}" "$IMAGE" "${post[@]}" >/dev/null; then
   echo "could not start the guardian"; exit 1
 fi
-for _ in $(seq 30); do [ -S "$SOCKDIR/docker.sock" ] && [ -S "$SOCKDIR/scan.sock" ] && break; sleep 1; done
-if [ -S "$SOCKDIR/docker.sock" ] && [ -S "$SOCKDIR/scan.sock" ]; then pass "guardian sockets created"; else fail "guardian sockets missing: $(raw logs "$GUARDIAN" 2>&1 | tail -8)"; exit 1; fi
+for _ in $(seq 30); do [ -S "$SOCKDIR/docker.sock" ] && [ -S "$SOCKDIR/scan.sock" ] && [ -S "$SOCKDIR/audit.sock" ] && break; sleep 1; done
+if [ -S "$SOCKDIR/docker.sock" ] && [ -S "$SOCKDIR/scan.sock" ] && [ -S "$SOCKDIR/audit.sock" ]; then pass "guardian sockets created"; else fail "guardian sockets missing: $(raw logs "$GUARDIAN" 2>&1 | tail -8)"; exit 1; fi
 net=$(raw inspect -f '{{.HostConfig.NetworkMode}}' "$GUARDIAN")
 if [ "$net" = none ]; then pass "guardian has no network"; else fail "guardian network mode: $net"; fi
 if raw exec "$GUARDIAN" healthcheck; then pass "guardian healthcheck"; else fail "guardian healthcheck fails"; fi
@@ -273,6 +276,64 @@ case "$out" in
   *) fail "host-status: $out" ;;
 esac
 if [ "${after_scan:-0}" -gt "${before_scan:-0}" ]; then pass "host-status triggered a new scan"; else fail "no new scan ($before_scan -> $after_scan)"; fi
+
+# ── Audit log through the guardian ───────────────────────────────────────────
+echo "audit log"
+if mgr 'jq -e ".hooks.PreToolUse and .hooks.PostToolUse" /etc/claude-code/managed-settings.json' >/dev/null 2>&1; then
+  pass "managed settings with the hooks in the image"
+else
+  fail "managed settings missing or without hooks"
+fi
+# The hook as Claude Code runs it: its line lands in the manager's own log
+# (here PID 1 is the `bash -c`, so in this output) and in the guardian's.
+marker="acc-audit-$$"
+# shellcheck disable=SC2016  # expanded in the manager
+out=$(mgr 'printf "%s" "{\"session_id\":\"acc\",\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Bash\",\"tool_use_id\":\"toolu_acc\",\"tool_input\":{\"command\":\"docker stop '"$marker"'\"}}" | claude-audit; echo "rc=$?"' 2>&1)
+case "$out" in
+  *"wants Bash session=acc call=toolu_acc :: docker stop $marker"*"rc=0"*) pass "claude-audit writes to the manager's log" ;;
+  *) fail "claude-audit in the manager: $out" ;;
+esac
+for _ in $(seq 20); do raw logs "$GUARDIAN" 2>&1 | grep -q "$marker" && break; sleep 0.5; done
+if raw logs "$GUARDIAN" 2>&1 | grep -qE "^audit [0-9-]{10} [0-9:]{8} .*wants Bash .*:: docker stop $marker\$"; then
+  pass "audit line in the guardian's log"
+else
+  fail "audit line not in the guardian's log: $(raw logs "$GUARDIAN" 2>&1 | grep -E '^audit' | tail -3)"
+fi
+if raw logs "$GUARDIAN" 2>&1 | grep -q 'could not write to the host syslog'; then
+  fail "guardian could not reach the host syslog: $(raw logs "$GUARDIAN" 2>&1 | grep -m1 'host syslog')"
+else
+  pass "guardian wrote to the host syslog without an error"
+fi
+if command -v journalctl >/dev/null; then
+  if sudo -n journalctl -t claude-audit --since '-10min' 2>/dev/null | grep -q "$marker" \
+     || journalctl -t claude-audit --since '-10min' 2>/dev/null | grep -q "$marker"; then
+    pass "audit line in the host's journal (tag claude-audit)"
+  else
+    fail "audit line not in the host's journal"
+  fi
+else
+  echo "  info no journalctl here; host syslog not checked"
+fi
+# Anything in the manager can talk to the socket: raw text is cleaned and marked.
+mgr 'printf "forged\033[2J line\nsecond-'"$marker"'\n" | socat -u - UNIX-CONNECT:/run/guardian/audit.sock' >/dev/null 2>&1
+sleep 1
+if raw logs "$GUARDIAN" 2>&1 | grep -q '(not from claude-audit) forged \[2J line' \
+   && ! raw logs "$GUARDIAN" 2>&1 | grep -q "second-$marker"; then
+  pass "raw text on the audit socket: one cleaned, marked line"
+else
+  fail "raw audit text: $(raw logs "$GUARDIAN" 2>&1 | grep -E 'forged|second-' | tail -2 | od -c | head -4)"
+fi
+# A flood is cut at the rate limit, and the drop is logged.
+# shellcheck disable=SC2016  # expanded in the manager
+mgr 'for i in $(seq 60); do (echo "claude-audit flood '"$marker"' $i" | socat -u - UNIX-CONNECT:/run/guardian/audit.sock) & done; wait; sleep 1.5; echo "claude-audit after-flood '"$marker"'" | socat -u - UNIX-CONNECT:/run/guardian/audit.sock' >/dev/null 2>&1
+sleep 1
+flooded=$(raw logs "$GUARDIAN" 2>&1 | grep -c "flood $marker")
+if [ "$flooded" -lt 60 ] && raw logs "$GUARDIAN" 2>&1 | grep -q 'rate limit: [0-9]* audit lines dropped'; then
+  pass "audit flood: $flooded of 60 lines logged, the drop reported"
+else
+  fail "audit flood: $flooded of 60 logged, drop report: $(raw logs "$GUARDIAN" 2>&1 | grep -c 'rate limit')"
+fi
+if raw exec "$GUARDIAN" healthcheck; then pass "guardian healthy after the flood"; else fail "guardian unhealthy after the flood"; fi
 
 # ── Guardian restarts when a service dies ────────────────────────────────────
 echo "guardian: recovery"

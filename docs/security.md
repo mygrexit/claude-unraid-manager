@@ -14,6 +14,7 @@ What each layer actually enforces:
 | `/host/boot` read-only, no shares mounted | Docker bind mounts | **Yes behind the guardian** (nothing can start a container that mounts more); **no** with the raw socket |
 | Permission prompts | Claude Code, inside the container | No: a setting Claude's own user can change |
 | `claude-guard` hook | text match on the command | No: variables or a script written first get past it |
+| Audit log (`claude-audit` hook) | a hook writes one line per tool call; the guardian keeps a copy | Records, does not prevent. Old lines in the guardian's log and the syslog are out of Claude's reach; future lines can be switched off, but the call that does it is logged first |
 | `CLAUDE.md` rules | the model | No |
 
 **The raw Docker socket is equivalent to root access on the host.** Any container
@@ -180,7 +181,16 @@ Three independent layers, in order of how much you should rely on them:
 
 All of this lives in `~/.claude/settings.json` inside the persisted home
 directory and can be edited. It protects against mistakes, not against a
-determined adversary with socket access. The file is seeded on first start.
+determined adversary with socket access. The two hooks (the guard and the
+audit log) are also registered in `/etc/claude-code/managed-settings.json`
+in the image: Claude Code applies that file above every user setting, so
+deleting a hook from `settings.json` or setting `disableAllHooks` there does
+not switch them off, and an update restores the file. It is not a boundary
+either: Claude runs as root in the container and could edit that file too
+(the edit is logged first, see [Audit log](#audit-log)). If you log in with a
+Team or Enterprise account whose organisation delivers its own managed
+policy, Claude Code uses only that one and ignores the image's file; the
+copies in `settings.json` still apply then. The file is seeded on first start.
 When an update ships new settings, they are merged in once underneath your
 own keys (a `settings.json.bak` is kept); your values always win. New shipped
 deny entries are added to your deny list; your allow list is left exactly as
@@ -193,7 +203,71 @@ the container resumes the last conversation on start, it comes back in auto
 mode after a restart until you switch back or start a fresh conversation
 (`/clear`).
 
-## Prompt injection
+## Audit log
+
+Every tool call Claude makes is written down, one line per event, so you can
+see afterwards what it did and why. Claude Code calls the `claude-audit` hook
+before each tool call (the line is written before anything runs; if it
+cannot be written anywhere, the call does not run), when a permission prompt
+is shown, after the call (with its duration, exit code or reason for a
+failure), when auto mode refuses a call, when a session starts or ends, when
+you send a message (its length only) and when a settings file changes.
+`claude-guard` adds its own line when it blocks a command or asks about it.
+
+Where to read it:
+
+| Where | What | Who can erase it |
+|---|---|---|
+| Docker tab → **claude-unraid-manager-guardian** → Logs | lines starting with `audit`, with the guardian's own time stamp | not Claude: the guardian accepts at most 20 lines a second, so a flood cannot rotate older lines out quickly, and it logs how many it dropped |
+| Tools → **System Log** (Unraid syslog), tag `claude-audit` | the same lines | not Claude. Unraid keeps the syslog in RAM; it survives a reboot only with *Mirror syslog to flash* or a syslog server (Settings → Syslog Server) |
+| Docker tab → **claude-unraid-manager** → Logs | the same lines as written by the hook | Claude could flood this log until Docker rotates it. Without the guardian (full access) this is the only copy |
+
+A line looks like this:
+
+```
+claude-audit 2026-12-09 14:02:11 wants Bash session=1a2b3c4d call=AbCd1234 mode=manual :: docker restart plex why="Restart Plex to pick up the new config"
+claude-audit 2026-12-09 14:02:11 asks-user Bash session=1a2b3c4d mode=manual :: docker restart plex why="Restart Plex to pick up the new config"
+claude-audit 2026-12-09 14:02:15 done Bash session=1a2b3c4d call=AbCd1234 mode=manual took=3.2s :: docker restart plex
+claude-audit 2026-12-09 14:05:40 guard-blocked Bash session=1a2b3c4d call=EfGh5678 reason="wipefs" :: wipefs -a /dev/sdb
+```
+
+| Word | Meaning |
+|---|---|
+| `wants` | Claude is about to use a tool. Every call has one |
+| `asks-user` | a permission prompt was shown to you |
+| `done` / `failed` | the tool ran; `failed` with `exit=`, `interrupted` or a short `reason=`. Successful reads (Read, Glob, Grep, …) only get the `wants` line |
+| `denied` | auto mode refused the call, with the classifier's reason |
+| `guard-blocked` / `guard-asks` | claude-guard's decision and the first sentence of its reason |
+| `session`, `prompt`, `config` | a session started or ended; you sent a message; a settings file changed |
+
+A `wants` with `asks-user` and no `done` or `failed` after it is a call you
+declined (no hook reports your answer directly). `call=` links the lines of
+one call, `session=` the calls of one conversation, `mode=` is the permission
+mode at that moment (`manual`, `auto`, …), `agent=` names a subagent, and
+`remote-control=connected` on a `prompt` line means Remote Control was
+connected when the message came in. `why=` is Claude's own one-line
+description of a command, the same text the permission prompt shows.
+
+What is logged: for commands the command line, for file tools the path and
+the size of what is written, for web tools the URL or query, for other tools
+only the names of their arguments. Never logged: file contents, command
+output, the text of your messages. Values after `password=`, `token=`,
+`Authorization:` and similar, passwords in URLs (`user:pass@`), `-u user:pass`
+and API keys of common formats are replaced by `[redacted]`. That is a best
+effort: a secret in another shape (`mysql -phunter2`, a password as a bare
+argument) ends up in the log. The syslog is part of Unraid's diagnostics
+zip; check it before you post one. Long commands keep their first 525 and last
+175 characters, with the number of characters left out in between.
+
+What it does not do: it records, it does not prevent. Claude runs as root in
+its container and can switch future lines off, by editing the hooks or the
+managed settings file; the call that does it is logged before it runs, and
+the edit also produces a `config` line. Any process in the container can
+send a line that looks like an audit line to the guardian; the guardian
+marks text that does not start like one as `(not from claude-audit)`, but a
+well-formed forgery cannot be told apart. And a command that runs a script
+is logged as that command line, not as what the script does.
+
 
 Claude reads container logs and files to do its job. Anything an attacker can
 get into those (a crafted user agent in a web server log, a file name in a

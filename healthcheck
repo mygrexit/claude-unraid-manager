@@ -1,6 +1,6 @@
 #!/bin/bash
 # healthcheck — the image's Docker HEALTHCHECK, for both roles of the image:
-# the guardian (/guardian is mounted) needs its own process and both
+# the guardian (/guardian is mounted) needs its own process and all three
 # sockets; claude-unraid-manager needs a running Claude. The role is not
 # taken from the pid file: the guardian sees the host's processes
 # (--pid=host), the manager's Claude among them. The path is fixed, not
@@ -8,7 +8,7 @@
 PIDFILE=/dev/shm/claude-guardian.pid
 dir=/guardian
 if mountpoint -q "$dir"; then
-  kill -0 "$(cat "$PIDFILE" 2>/dev/null)" 2>/dev/null && [ -S "$dir/docker.sock" ] && [ -S "$dir/scan.sock" ]
+  kill -0 "$(cat "$PIDFILE" 2>/dev/null)" 2>/dev/null && [ -S "$dir/docker.sock" ] && [ -S "$dir/scan.sock" ] && [ -S "$dir/audit.sock" ]
 else
   pgrep -x claude >/dev/null
 fi

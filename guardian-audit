@@ -1,0 +1,86 @@
+#!/bin/bash
+# guardian-audit — the guardian's audit service, one run per connection to
+# audit.sock (started by socat in `guardian`; stdin is the connection).
+#
+# claude-unraid-manager's claude-audit hook sends one line per Claude Code
+# tool call. This copy is the one Claude cannot erase: it goes to the
+# guardian's own Docker log (stderr; Docker tab → guardian → Logs) and to the
+# Unraid syslog (Tools → System Log), neither of which the manager can write
+# to except through this socket.
+#
+# Anything can connect and send text, so the line is treated as untrusted:
+#   - one line, at most 2000 bytes, read within 2 seconds
+#   - control characters, line separators and bidirectional overrides are
+#     removed (no forged second line, nothing hidden from a terminal)
+#   - at most AUDIT_RATE lines per second across all connections; the rest is
+#     dropped and the number of dropped lines is logged with the next line,
+#     so a flood cannot rotate earlier lines out of the guardian's log quickly
+#   - the guardian stamps its own time on the Docker log line
+# Nothing is sent back.
+#
+# The syslog line is written with the guardian's own `logger` (so it does not
+# depend on the host having one) to the host's /dev/log, reached through
+# /proc/1/root as the guardian shares the host's PIDs; tag claude-audit. If
+# that fails, the guardian's log says so once.
+#
+# AUDIT_STATE, AUDIT_SYSLOG_SOCKET (empty: off) and AUDIT_RATE are for tests.
+set -uo pipefail
+
+# A path on the host, through /proc/1/root. An absolute symlink there (on
+# systemd hosts /dev/log points into /run/systemd) would otherwise resolve in
+# this container's file system, so links are followed by hand.
+host_path() {
+  local p=$1 t _
+  for _ in 1 2 3 4 5; do
+    t=$(readlink "/proc/1/root$p" 2>/dev/null) || break
+    case "$t" in /*) p=$t ;; *) p="$(dirname "$p")/$t" ;; esac
+  done
+  printf '/proc/1/root%s' "$p"
+}
+
+STATE="${AUDIT_STATE:-/dev/shm/claude-guardian-audit}"
+SYSLOG_SOCKET="${AUDIT_SYSLOG_SOCKET-$(host_path /dev/log)}"
+RATE="${AUDIT_RATE:-20}"
+case "$RATE" in ''|0|*[!0-9]*) RATE=20 ;; esac
+
+raw=$(timeout 2 head -c 2000 | head -n 1)
+line=$(printf '%s' "$raw" | jq -Rr '
+  gsub("[\\x{0}-\\x{1f}\\x{7f}-\\x{9f}\\x{2028}\\x{2029}\\x{200e}\\x{200f}\\x{202a}-\\x{202e}\\x{2066}-\\x{2069}]+"; " ")
+  | sub("^\\s+"; "") | sub("\\s+$"; "")' 2>/dev/null) || exit 0
+[ -n "$line" ] || exit 0
+# The manager's lines start with the tag; anything else is marked as such.
+case "$line" in
+  "claude-audit "*) line=${line#claude-audit } ;;
+  *) line="(not from claude-audit) $line" ;;
+esac
+
+mkdir -p "$STATE" 2>/dev/null || exit 0
+exec 9> "$STATE/lock"
+flock -w 2 9 || exit 0
+now=$(date +%s)
+read -r sec count dropped 2>/dev/null < "$STATE/rate" || true
+case "${sec:-}" in ''|*[!0-9]*) sec=0 ;; esac
+case "${count:-}" in ''|*[!0-9]*) count=0 ;; esac
+case "${dropped:-}" in ''|*[!0-9]*) dropped=0 ;; esac
+[ "$sec" = "$now" ] || { sec=$now; count=0; }
+if [ "$count" -ge "$RATE" ]; then
+  echo "$sec $count $((dropped + 1))" > "$STATE/rate"
+  exit 0
+fi
+echo "$sec $((count + 1)) 0" > "$STATE/rate"
+exec 9>&-
+
+stamp=$(date '+%Y-%m-%d %H:%M:%S')
+emit() {
+  echo "audit $stamp $1" >&2
+  [ -n "$SYSLOG_SOCKET" ] || return 0
+  if ! logger --socket-errors=on -u "$SYSLOG_SOCKET" -t claude-audit -p user.notice -- "$1" 2>/dev/null; then
+    if [ ! -e "$STATE/syslog-warned" ]; then
+      : > "$STATE/syslog-warned"
+      echo "audit $stamp could not write to the host syslog ($SYSLOG_SOCKET); audit lines stay in this log only." >&2
+    fi
+  fi
+}
+[ "$dropped" -eq 0 ] || emit "rate limit: $dropped audit lines dropped (more than $RATE per second)"
+emit "$line"
+exit 0

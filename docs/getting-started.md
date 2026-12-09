@@ -201,6 +201,13 @@ you why this command deserves a second look; it appears in every permission mode
 like that came out of a container log or a file Claude just read, be
 suspicious: that is exactly how an attacker would try to use Claude.
 
+Afterwards you can look up what Claude did: every tool call is written to
+the audit log, one line each, with the command or file and whether it ran,
+failed or was blocked. Docker tab → **claude-unraid-manager-guardian** →
+**Logs** (lines starting with `audit`), or Tools → **System Log** (tag
+`claude-audit`). File contents, command output and your messages are not
+logged. Details: [security.md](security.md#audit-log).
+
 ## 7. Give Claude more access (optional, later)
 
 By default Claude sees the flash drive read-only and no shares. To extend

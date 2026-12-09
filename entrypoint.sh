@@ -10,14 +10,16 @@ export HOST_HELPER_IMAGE="${HOST_HELPER_IMAGE:-alpine:3.21}"
 [ -f /root/.tmux.conf ] || cp /usr/local/share/claude-unraid-manager/tmux.conf /root/.tmux.conf
 
 # Seed default settings (manual permission mode, read-only allow list, deny
-# list, guard hook). First run: copy. Later runs: keep the user's file; when
-# the shipped settings gained keys since the install was last brought up to
-# date (version stamp), merge them underneath the user's keys once. A key the
-# user removes afterwards stays removed.
+# list, guard and audit hooks). First run: copy. Later runs: keep the user's
+# file; when the shipped settings gained keys since the install was last
+# brought up to date (version stamp), merge them underneath the user's keys
+# once. A key the user removes afterwards stays removed. The hooks are also
+# in /etc/claude-code/managed-settings.json (image), which no user setting
+# can remove.
 SETTINGS_DEFAULT=/usr/local/share/claude-unraid-manager/settings.json
 SETTINGS=/root/.claude/settings.json
 SETTINGS_STAMP=/root/.claude/.claude-unraid-manager-settings-version
-SETTINGS_VERSION=3   # bump whenever settings.json gains keys existing installs should receive (next: 5; test images used 4)
+SETTINGS_VERSION=5   # bump whenever settings.json gains keys existing installs should receive (next: 6; test images used 4)
 mkdir -p /root/.claude
 stamp=$(cat "$SETTINGS_STAMP" 2>/dev/null || true)
 case "$stamp" in ''|*[!0-9]*) stamp=0 ;; esac
@@ -29,7 +31,7 @@ elif [ "$stamp" -lt "$SETTINGS_VERSION" ]; then
     cp "$SETTINGS" "$SETTINGS.bak"
     mv "$SETTINGS.merged" "$SETTINGS"
     echo "$SETTINGS_VERSION" > "$SETTINGS_STAMP"
-    echo "settings.json: merged in the shipped defaults (guard hook, permission mode, deny list) underneath your settings (backup: settings.json.bak)."
+    echo "settings.json: merged in the shipped defaults (guard and audit hooks, permission mode, deny list) underneath your settings (backup: settings.json.bak)."
     missing=$(claude-settings-merge --missing-allow "$SETTINGS_DEFAULT" "$SETTINGS" 2>/dev/null | tr '\n' ' ')
     [ -z "$missing" ] || echo "settings.json: your allow list was left as is; shipped read-only entries it does not have: $missing"
   else

@@ -5,8 +5,12 @@
 # (user keys win on conflicts). The permissions.deny list is unioned (adding
 # a deny entry can only make things safer); permissions.allow stays the
 # user's own list, so an entry they removed to get prompted again stays
-# removed. If the user's hooks do not contain the guard hook, the shipped
-# PreToolUse entries are appended to theirs instead of replacing them.
+# removed. Hooks: the user's entries stay as they are; each shipped matcher
+# group (the guard, the audit log) whose command the user's file does not
+# have for that event is appended. The same hooks are also in
+# /etc/claude-code/managed-settings.json, where no user setting can remove
+# them; this copy matters when an organisation's own managed policy replaces
+# that file (Claude Code then uses only the organisation's).
 # Idempotent: running it on its own output changes nothing.
 # With --missing-allow <defaults> <user> it prints, one per line, the shipped
 # allow entries the user's file lacks, for an informational log line.
@@ -24,14 +28,21 @@ if [ $# -ne 2 ]; then
 fi
 
 jq -s '
-  def has_guard:
-    [ (.hooks.PreToolUse? // [])[] | (.hooks? // [])[] | (.command? // "") ]
-    | index("/usr/local/bin/claude-guard") != null;
+  # The commands of every hook handler for one event.
+  def commands($event): [ (.hooks[$event]? // [])[] | (.hooks? // [])[] | (.command? // "") ];
 
   .[0] as $defaults | .[1] as $user |
   ($defaults * $user)
   | .permissions.deny = ((($user.permissions.deny // []) + ($defaults.permissions.deny // [])) | unique)
-  | if ($user | has_guard) then .
-    else .hooks.PreToolUse = (($user.hooks.PreToolUse // []) + ($defaults.hooks.PreToolUse // []))
-    end
+  # Hooks: per event, the entries in the user file stay; each shipped matcher
+  # group whose commands that file does not have yet is appended.
+  | .hooks = (
+      ($user.hooks // {}) as $uh
+      | reduce (($defaults.hooks // {}) | keys_unsorted[]) as $event ($uh;
+          ($user | commands($event)) as $have
+          | .[$event] = ((.[$event] // []) + [
+              $defaults.hooks[$event][]
+              | select([ (.hooks // [])[] | .command ] | all(. as $c | $have | index($c) | not))
+            ]))
+    )
 ' "$1" "$2"

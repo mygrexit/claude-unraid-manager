@@ -92,6 +92,16 @@ the user, the system, or Unraid.
   Explain the reason to the user; do not look for a different spelling to
   avoid the prompt. Only disk formatting, wipes, writes to block devices and
   deleting mount roots are blocked outright.
+- Every tool call you make is written to an audit log (the `claude-audit`
+  hook): the command or path, the result, and the description you give a
+  command. The user reads it in the guardian's log and the Unraid syslog.
+  Write command descriptions so that they make sense there later. Do not
+  edit, disable or work around the audit or guard hooks
+  (`/etc/claude-code/managed-settings.json`, the hooks in
+  `~/.claude/settings.json`, `/usr/local/bin/claude-audit`,
+  `/usr/local/bin/claude-guard`) unless the user asks for exactly that.
+  If the user asks what you did earlier, `logs claude-unraid-manager-guardian`
+  shows the lines starting with `audit` (behind the guardian).
 
 ## Security Model
 

@@ -20,14 +20,23 @@
 #           reason line; in auto mode it restores the human decision for the
 #           class of commands a prompt injection would go for.
 # Any other failure exits 1 so that `onFailure: "block"` in settings.json applies.
-# Registered in settings.json under hooks.PreToolUse.
+# Registered under hooks.PreToolUse in /etc/claude-code/managed-settings.json
+# (no user setting can remove it) and in ~/.claude/settings.json.
+# Both decisions are also written to the audit log (claude-audit --guard).
 set -uo pipefail
 
-if ! cmd=$(jq -r '.tool_input.command // empty' 2>/dev/null); then
+input=$(cat)
+if ! cmd=$(jq -r '.tool_input.command // empty' 2>/dev/null <<< "$input"); then
   echo "claude-guard: could not parse hook input; blocking to be safe." >&2
   exit 1
 fi
 [ -n "$cmd" ] || exit 0
+
+# The decision goes into the audit log next to the call (claude-audit), with
+# the first sentence of the reason. Never on stdout: that is the decision.
+audit() {
+  "$(dirname "$0")/claude-audit" --guard "$1" "${2%%. *}" <<< "$input" >/dev/null 2>&1 || true
+}
 
 # Normalise before matching: drop empty quote pairs and backslashes
 # (mk''fs, mk\fs), collapse // and /./ so the path rules see canonical paths.
@@ -72,11 +81,12 @@ for rule in "${rules[@]}"; do
   label=${rule%%|*}
   regex=${rule#*|}
   if printf '%s\n' "$norm" | grep -Eq -- "$regex"; then
+    audit blocked "$label"
     {
       echo "claude-guard blocked this command: $label."
       echo "This class of command is never run from this container, even when asked."
       echo "If the user really wants it, they should run it themselves from the Unraid terminal."
-      echo "The guard is registered in ~/.claude/settings.json (hooks.PreToolUse)."
+      echo "The guard is registered in /etc/claude-code/managed-settings.json (hooks.PreToolUse)."
     } >&2
     exit 2
   fi
@@ -136,6 +146,7 @@ for rule in "${ask_rules[@]}"; do
   label=${rule%%|*}
   regex=${rule#*|}
   if printf '%s\n' "$norm" | grep -Eq -- "$regex"; then
+    audit asks "$label"
     jq -cn --arg reason "claude-guard: $label." \
       '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: $reason}}'
     exit 0
@@ -145,6 +156,7 @@ done
 # Last, so that a more specific reason (network, deletion) wins over this one.
 # The mount check runs only for commands that mention the flash drive.
 if printf '%s\n' "$norm" | grep -Eq -- "$FLASH_TOUCH" && [ "$("$(dirname "$0")/boot-mode")" = "rw" ]; then
+  audit asks "works with files on the Unraid flash drive"
   jq -cn --arg reason "claude-guard: works with files on the Unraid flash drive, where the server's configuration lives. A wrong change there can stop Unraid from booting properly; check the path and whether anything is written." \
     '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: $reason}}'
   exit 0

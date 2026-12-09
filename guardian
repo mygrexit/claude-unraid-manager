@@ -2,7 +2,7 @@
 # guardian — entrypoint of the claude-unraid-manager-guardian container
 # (unraid-template-guardian.xml): this image, started with `guardian`.
 #
-# It holds the real Docker socket and gives claude-unraid-manager two unix
+# It holds the real Docker socket and gives claude-unraid-manager three unix
 # sockets in $GUARDIAN_DIR (on the host /var/run/claude-guardian, which the
 # manager mounts read-only):
 #
@@ -13,6 +13,9 @@
 #                environment, where passwords live).
 #   scan.sock    one fixed, read-only scan of the host (host-scan.sh), see
 #                guardian-scan.
+#   audit.sock   the audit log: one line per Claude Code tool call, written
+#                to this container's log and the Unraid syslog, where Claude
+#                cannot erase it; see guardian-audit.
 #
 # The rules live here, in the image, not in the template: an update brings
 # new rules, and a template edit cannot widen them. Anyone who wants more
@@ -21,7 +24,7 @@
 # The guardian is privileged with --pid=host only for the scan (it enters the
 # host's namespaces). The proxy runs without any capabilities. Nothing the
 # manager can write is read here: its mount of the directory is read-only.
-# If either service stops, the guardian exits and Docker restarts it.
+# If any service stops, the guardian exits and Docker restarts it.
 set -uo pipefail
 
 DIR="${GUARDIAN_DIR:-/guardian}"
@@ -54,11 +57,11 @@ startscan=""
 stop() {
   kill "${children[@]}" $startscan 2>/dev/null
   wait "${children[@]}" 2>/dev/null
-  rm -f "$DIR/docker.sock" "$DIR/scan.sock" "$PIDFILE"
+  rm -f "$DIR/docker.sock" "$DIR/scan.sock" "$DIR/audit.sock" "$PIDFILE"
 }
 trap 'stop; exit 0' TERM INT
 
-rm -f "$DIR/docker.sock" "$DIR/scan.sock"
+rm -f "$DIR/docker.sock" "$DIR/scan.sock" "$DIR/audit.sock"
 
 # The proxy: empty environment (no SP_* variable can add rules), no
 # capabilities, no way to regain any. As uid 0 it still owns the sockets.
@@ -82,8 +85,13 @@ children+=($!)
 socat -t 300 "UNIX-LISTEN:$DIR/scan.sock,fork,max-children=8,mode=0600,unlink-early" EXEC:/usr/local/bin/guardian-scan &
 children+=($!)
 
+# The audit service: one guardian-audit per connection, which reads one
+# line and answers nothing. Its stderr is this container's log.
+socat -t 5 "UNIX-LISTEN:$DIR/audit.sock,fork,max-children=16,mode=0600,unlink-early" EXEC:/usr/local/bin/guardian-audit &
+children+=($!)
+
 echo $$ > "$PIDFILE"
-echo "guardian: Docker API filtered at $DIR/docker.sock, host scan at $DIR/scan.sock"
+echo "guardian: Docker API filtered at $DIR/docker.sock, host scan at $DIR/scan.sock, audit log at $DIR/audit.sock"
 echo "guardian: allowed GET  $ALLOW_GET"
 echo "guardian: allowed HEAD $ALLOW_HEAD"
 echo "guardian: allowed POST $ALLOW_POST"

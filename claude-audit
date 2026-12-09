@@ -1,0 +1,182 @@
+#!/bin/bash
+# claude-audit — hook for every Claude Code tool call: one line per event in
+# the audit log, so that the user can see afterwards what Claude did.
+#
+# Registered in /etc/claude-code/managed-settings.json (which no user
+# setting can switch off) and, identically, in ~/.claude/settings.json (for
+# a login whose organisation delivers its own managed policy, which then
+# replaces the file). Claude Code runs an identical handler once.
+#
+# Where the line goes:
+#   1. this container's Docker log (PID 1's stdout): Docker tab → Logs.
+#   2. the guardian, if mounted (audit.sock): it writes the line to its own
+#      Docker log and to the Unraid syslog (Tools → System Log), where Claude
+#      cannot delete or rotate it. See guardian-audit.
+#
+# One line per event, a fixed layout, the free text last:
+#
+#   claude-audit <time> <event> <tool> [key=value …] :: <what>
+#
+#   event    session    a session started or ended
+#            prompt     the user sent a message (only its length is logged)
+#            wants      Claude is about to use a tool (before anything runs)
+#            asks-user  a permission prompt was shown
+#            done       the tool ran (with its duration)
+#            failed     the tool ran and failed (exit code, or a short reason)
+#            denied     auto mode refused the call
+#            guard-blocked / guard-asks   claude-guard's decision, with its reason
+#            config     a settings file changed while Claude ran
+#   what     Bash: the command; file tools: the path (and size, never the
+#            content); web: the URL or query; other tools: their argument names.
+#            Claude's own one-line description of a command follows as why="…".
+#
+# Never logged: file contents, command output, the text of the user's
+# messages. Values after password=, token= and similar, credentials in URLs
+# and API keys are replaced by [redacted]; that is a best effort, not a promise.
+# Control characters are removed, so a line cannot fake another one or hide
+# text from a terminal.
+#
+# claude-guard calls `claude-audit --guard <blocked|asks> <reason>` with the
+# same hook input, so its decision is in the log next to the call.
+#
+# Exit status: 0 when the line was written to at least one place, 1 otherwise.
+# PreToolUse registers it with onFailure "block": no record, no tool call.
+#
+# Tests: CLAUDE_AUDIT_SINK replaces the Docker log, CLAUDE_AUDIT_SOCK the
+# guardian's socket.
+set -uo pipefail
+
+guard_decision=""
+guard_reason=""
+if [ "${1:-}" = "--guard" ]; then
+  guard_decision=${2:-}
+  guard_reason=${3:-}
+fi
+
+SINK="${CLAUDE_AUDIT_SINK:-/proc/1/fd/1}"
+SOCK="${CLAUDE_AUDIT_SOCK:-${GUARDIAN_DIR:-/run/guardian}/audit.sock}"
+# Remote Control is connected while Claude Code sets this (v2.1.199+).
+RC=${CLAUDE_CODE_BRIDGE_SESSION_ID:+1}
+
+input=$(head -c 1048576)
+
+# The jq program, in a quoted heredoc so that quotes in it need no escaping.
+read -r -d '' FORMAT <<'JQ'
+  # One line, no control characters (C0, DEL, C1), no line or paragraph
+  # separators, no bidirectional overrides.
+  def clean: tostring
+    | gsub("[\\x{0}-\\x{1f}\\x{7f}-\\x{9f}\\x{2028}\\x{2029}\\x{200e}\\x{200f}\\x{202a}-\\x{202e}\\x{2066}-\\x{2069}]+"; " ");
+  def redact:
+    gsub("(?<a>[a-zA-Z][a-zA-Z0-9+.-]*://)[^/@\\s:]+:[^/@\\s]+@"; "\(.a)[redacted]@")
+    | gsub("(?i)(?<k>authorization|token|secret|passw(or)?d|passwd|api[_-]?key|apikey|access[_-]?key|private[_-]?key|client[_-]?secret)(?<s>[\"']?\\s*[=:]\\s*[\"']?)(?<v>(bearer|basic)\\s+)?[^\\s\"'&;|,]+"; "\(.k)\(.s)\(.v // "")[redacted]")
+    | gsub("(?i)(?<k>(^|\\s)--?[a-z-]*(token|secret|passw(or)?d|passwd|api[_-]?key|apikey)\\s+)[\"']?[^\\s\"'&;|]+[\"']?"; "\(.k)[redacted]")
+    | gsub("(?i)(?<k>\\b(bearer|basic)\\s+)[A-Za-z0-9._~+/=-]{8,}"; "\(.k)[redacted]")
+    | gsub("(?<o>(^|\\s)(-u|--user|-p|--password|--passwd)[ =])[^\\s:]*:[^\\s]+"; "\(.o)[redacted]")
+    | gsub("\\b(sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[abpr]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,})"; "[redacted]");
+  # Long text keeps its start and its end (the end of a command can matter
+  # as much as its start), with the number of characters left out.
+  def cut($n): if length > $n
+    then .[0:($n * 3 / 4 | floor)] + " …[" + ((length - $n) | tostring) + " chars]… " + .[(length - ($n / 4 | floor)):]
+    else . end;
+  def short($n): if length > $n then .[0:$n] + "…" else . end;
+  def lines: if type == "string" then (split("\n") | length) else 0 end;
+  def q: "\"" + (clean | redact | short(160) | gsub("\""; "'")) + "\"";
+
+  (.tool_input // {}) as $i
+  | (.tool_name // "") as $tool
+  | (.hook_event_name // "") as $ev
+  | (if ($i | type) == "object" then $i else {} end) as $i
+
+  # What the call is about.
+  | (if $tool == "Bash" or $tool == "Monitor" then ($i.command // "")
+     elif $tool == "Write" then "\($i.file_path // "") (\($i.content // "" | length) chars, \($i.content | lines) lines)"
+     elif $tool == "Edit" then "\($i.file_path // "") (\($i.old_string | lines) lines → \($i.new_string | lines) lines\(if $i.replace_all then ", every occurrence" else "" end))"
+     elif $tool == "MultiEdit" then "\($i.file_path // "") (\($i.edits // [] | length) edits)"
+     elif $tool == "NotebookEdit" then "\($i.notebook_path // "") (\($i.edit_mode // "replace") cell)"
+     elif $tool == "Read" then ($i.file_path // "")
+     elif $tool == "Glob" or $tool == "Grep" then "\($i.pattern // "")\(if $i.path then " in " + $i.path else "" end)"
+     elif $tool == "WebFetch" then ($i.url // "")
+     elif $tool == "WebSearch" or $tool == "ToolSearch" then ($i.query // "")
+     elif $tool == "Agent" or $tool == "Task" then "\($i.subagent_type // "agent"): \($i.description // "")"
+     elif $tool == "Skill" then ($i.skill // $i.name // "")
+     else "(" + ($i | keys | join(", ")) + ")" end) as $what
+
+  # Claude writes a short description for Bash; it is its own words.
+  | (if ($tool == "Bash" or $tool == "Monitor") and (($i.description // "") != "")
+     then " why=" + ($i.description | q) else "" end) as $why
+
+  | (if $ev == "PostToolUseFailure" then
+       ((.error // "") | tostring) as $e
+       | if .is_interrupt then "interrupted"
+         elif ($e | test("^Exit code [0-9]+")) then "exit=" + ($e | capture("^Exit code (?<n>[0-9]+)").n)
+         else "reason=" + ($e | split("\n")[0] | q) end
+     elif $ev == "PostToolUse" and ((.tool_response | type) == "string") then
+       # Managed PostToolUse hooks also see some failed calls; the response is then the error text.
+       (.tool_response) as $e
+       | if ($e | test("^Exit code [0-9]+")) then "exit=" + ($e | capture("^Exit code (?<n>[0-9]+)").n)
+         else "reason=" + ($e | split("\n")[0] | q) end
+     else "" end) as $failure
+
+  | (if $guard != "" then "guard-" + $guard
+     elif $ev == "SessionStart" or $ev == "SessionEnd" then "session"
+     elif $ev == "UserPromptSubmit" then "prompt"
+     elif $ev == "PreToolUse" then "wants"
+     elif $ev == "PermissionRequest" then "asks-user"
+     elif $ev == "PostToolUse" then (if $failure != "" then "failed" else "done" end)
+     elif $ev == "PostToolUseFailure" then "failed"
+     elif $ev == "PermissionDenied" then "denied"
+     elif $ev == "ConfigChange" then "config"
+     else ($ev | ascii_downcase) end) as $word
+
+  # Successful read-only calls add nothing to the "wants" line before them.
+  | if $word == "done" and ($tool | test("^(Read|Glob|Grep|LS|ToolSearch|WebSearch|TodoWrite|TaskList|TaskGet|TaskOutput)$"))
+    then "-" else
+
+  ({"default": "manual", "acceptEdits": "accept-edits", "bypassPermissions": "bypass",
+      "dontAsk": "dont-ask"}[.permission_mode // ""] // .permission_mode) as $mode
+
+  | [ "claude-audit",
+      (now | strflocaltime("%Y-%m-%d %H:%M:%S")),
+      $word,
+      (if $tool != "" then ($tool | clean | short(60)) else "-" end),
+      "session=" + ((.session_id // "-") | tostring | .[0:8]),
+      (if .tool_use_id then "call=" + (.tool_use_id | tostring | .[-8:]) else empty end),
+      (if .agent_type then "agent=" + (.agent_type | clean | short(40)) else empty end),
+      (if $mode then "mode=" + ($mode | clean) else empty end),
+      (if .duration_ms != null then "took=" + (if .duration_ms < 1000 then (.duration_ms | floor | tostring) + "ms" else ((.duration_ms / 100 | round) / 10 | tostring) + "s" end) else empty end),
+      (if $failure != "" then $failure else empty end),
+      (if $ev == "PermissionDenied" then "reason=" + (.reason // "" | q) else empty end),
+      (if $guard != "" then "reason=" + ($greason | q) else empty end),
+      (if $ev == "SessionStart" then "start=" + (.source // "?" | clean) else empty end),
+      (if $ev == "SessionStart" and .model then "model=" + (.model | clean | short(60)) else empty end),
+      (if $ev == "SessionEnd" then "end=" + (.reason // "?" | clean) else empty end),
+      (if $ev == "UserPromptSubmit" then "chars=" + ((.prompt // "") | length | tostring) else empty end),
+      (if ($ev == "UserPromptSubmit" or $ev == "SessionStart") and $rc == "1" then "remote-control=connected" else empty end),
+      (if $ev == "ConfigChange" then "source=" + (.source // "?" | clean) else empty end),
+      (if $ev == "ConfigChange" then ":: " + (.file_path // "" | clean | redact | cut(300))
+       elif $tool != "" then ":: " + ($what | tostring | clean | redact | cut(700)) + $why
+       else empty end)
+    ] | join(" ")
+  end
+JQ
+
+line=$(printf '%s' "$input" | jq -r \
+  --arg guard "$guard_decision" --arg greason "$guard_reason" --arg rc "${RC:-}" \
+  "$FORMAT" 2>/dev/null) || line=""
+
+if [ -z "$line" ]; then
+  line="claude-audit $(date '+%Y-%m-%d %H:%M:%S') unreadable - :: hook input was not valid JSON (${#input} bytes)"
+fi
+
+[ "$line" = "-" ] && exit 0
+
+written=1
+# The Docker log of this container. A pipe write of up to 4 KB is atomic, so
+# lines of parallel calls do not interleave.
+printf '%s\n' "${line:0:4000}" 2>/dev/null >> "$SINK" && written=0
+# The guardian's copy, which Claude cannot erase. Short timeout: a guardian
+# that hangs must not hold up the tool call.
+if [ -S "$SOCK" ]; then
+  printf '%s\n' "${line:0:4000}" | timeout 2 socat -u - "UNIX-CONNECT:$SOCK" 2>/dev/null && written=0
+fi
+exit $written
