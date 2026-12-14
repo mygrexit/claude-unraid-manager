@@ -1,16 +1,23 @@
 # claude-unraid-manager
 
-Shell scripts and one Docker image that run Claude Code as an Unraid system manager. Public repo on GitHub; strangers open issues, so write issue and PR text for outsiders and keep host names, IPs and personal names out (the global public-repo rule applies).
+Public repo on GitHub; strangers open issues, so write issue and PR text for outsiders (the global public-repo rule applies).
 
 ## Check
 
-`bash tests/run.sh` (no Docker or Unraid needed; a fake `docker` stands in; needs socat, flock, perl, python3, tmux, jq, logger). CI (`.github/workflows/docker-publish.yml`) runs `shellcheck` over every script (the file list is in the workflow: add a new script there, and to the `Dockerfile` COPY line), then `tests/run.sh`, then builds the image and smoke-tests it. `tests/proxy-acceptance.sh` needs a real guardian; run it only when asked.
+`bash tests/run.sh` (no Docker or Unraid needed; a fake `docker` stands in). Lint locally with the `shellcheck` command from `.github/workflows/docker-publish.yml`; CI runs it over every script, then `tests/run.sh`. A new script goes into that shellcheck file list and the `Dockerfile` COPY line; adding it to the workflow list is part of creating the script and needs no separate OK. `tests/proxy-acceptance.sh` needs a real guardian; run it only when asked.
 
 ## Two roles, one image
 
-The same image runs as the manager (default `CMD`, `entrypoint.sh`) and as the guardian (the Unraid template overrides the command with `/usr/local/bin/guardian`; it holds the real Docker socket and runs `--pid=host`). A change to a shared script (`docker-env`, `docker-mode`, `healthcheck`, `claude-guard`, `claude-audit`) affects both roles: check both paths.
+The same image runs as the manager (default `CMD`, `entrypoint.sh`) and as the guardian (the Unraid template overrides the command with `/usr/local/bin/guardian`). A change to a script both roles run (`healthcheck`, `claude-audit`, `claude-guard`) affects both: check both paths.
 
-## Two different CLAUDE.md files
+## Guard and managed settings
 
-- `/CLAUDE.md` (this repo's agent file) is for agents working on this repo.
-- `generate-claude-md.sh` builds a different CLAUDE.md at container start from `claude-md/base.md` plus `claude-md/snippets/`, into `/workspace/CLAUDE.md` inside the container (tests redirect it with `CLAUDE_MD_DEST`). Edit those sources for what the in-container Claude is told; never this file.
+`claude-guard` and `managed-settings.json` are the product's safety guardrails for the in-container Claude (`docs/security.md` says what they do and do not stop). A change there needs new or extended cases in `tests/run.sh` and the code review at `high`, and the rule summaries in `claude-md/base.md` and `docs/security.md` change with it.
+
+## Files for the in-container Claude
+
+`generate-claude-md.sh` builds a CLAUDE.md at container start from `claude-md/base.md` plus `claude-md/snippets/`, into `/workspace/CLAUDE.md` inside the container. Edit those sources for what the in-container Claude is told; never the repo-root `CLAUDE.md`/`AGENTS.md`. `settings.json` and `managed-settings.json` are that Claude's settings too, not settings for agents working on this repo.
+
+## Releases
+
+A release adds an entry to the `<Changes>` section of both `unraid-template.xml` and `unraid-template-guardian.xml`; a `v*` tag makes CI publish the image.
