@@ -14,4 +14,3 @@ The same image runs as the manager (default `CMD`, `entrypoint.sh`) and as the g
 
 - `/CLAUDE.md` (this repo's agent file) is for agents working on this repo.
 - `generate-claude-md.sh` builds a different CLAUDE.md at container start from `claude-md/base.md` plus `claude-md/snippets/`, into `/workspace/CLAUDE.md` inside the container (tests redirect it with `CLAUDE_MD_DEST`). Edit those sources for what the in-container Claude is told; never this file.
-- The root `.gitignore` lists `CLAUDE.md`, so the root file is tracked only because it was added with `git add -f`; edit it normally, but a fresh copy of it needs `-f` again.
