@@ -1,0 +1,7 @@
+# The Dockerfile copies each file it needs; keep the rest out of the build context.
+.git/
+.github/
+.scratch/
+tmp/
+docs/
+tests/
