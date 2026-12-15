@@ -28,16 +28,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: shellcheck
-        run: shellcheck -x -s bash entrypoint.sh generate-claude-md.sh host boot-mode docker-mode logs claude-guard claude-audit claude-session claude-settings-merge claude-login host-status guardian guardian-scan guardian-audit guardian-watch healthcheck docker-env docker-wrapper bashrc host-scan.sh tests/run.sh tests/proxy-acceptance.sh
-
       # socat serves the guardian's scan socket in the tests, as in the image.
       - name: Test dependencies
         run: |
           command -v socat || { sudo apt-get update -q && sudo apt-get install -y -q socat; }
 
-      - name: Scanner and guard tests
-        run: bash tests/run.sh
+      - name: Check
+        run: make check
 
   build:
     needs: test
