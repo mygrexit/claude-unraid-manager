@@ -42,7 +42,7 @@ start, mode 0600), which only claude-unraid-manager mounts, read-only:
 **`docker.sock`: the filtered Docker API.**
 [wollomatic/socket-proxy](https://github.com/wollomatic/socket-proxy),
 built into the image and pinned by digest, with the allowlist in
-[`guardian`](guardian):
+[`guardian`](../guardian):
 
 - **Allowed:** `GET` container list, logs, stats, top; image list
   and inspect; version, info, events, ping. `POST` start, stop, restart of an

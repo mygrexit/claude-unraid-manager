@@ -88,6 +88,8 @@ anyway, guardian or not.
   command, environment variables, your own `CLAUDE.md` rules, building the image
 - [docs/security.md](docs/security.md): what is enforced where, the guardian,
   mounts, guard hook, audit log, prompt injection
+- [docs/hardening-ideas.md](docs/hardening-ideas.md): what is hardened so far
+  and what is still open
 
 ## Disclaimer
 
