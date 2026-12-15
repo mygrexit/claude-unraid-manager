@@ -30,7 +30,7 @@ jobs:
         run: |
           command -v socat || { sudo apt-get update -q && sudo apt-get install -y -q socat; }
 
-      - name: Check (shellcheck, scanner and guard tests)
+      - name: Check
         run: make check
 
   build:
