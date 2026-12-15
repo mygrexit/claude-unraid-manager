@@ -4,7 +4,7 @@ Public repo on GitHub; strangers open issues, so write issue and PR text for out
 
 ## Check
 
-`bash tests/run.sh` (no Docker or Unraid needed; a fake `docker` stands in). Lint locally with the `shellcheck` command from `.github/workflows/docker-publish.yml`; CI runs it over every script, then `tests/run.sh`. A new script goes into that shellcheck file list and the `Dockerfile` COPY line; adding it to the workflow list is part of creating the script and needs no separate OK. CI also builds the image, smoke-tests it and runs `tests/proxy-acceptance.sh` (needs Docker; it starts the guardian from the built image), so leave those to CI.
+`make check` (`make lint` runs shellcheck over every script, `make test` runs `tests/run.sh`; no Docker or Unraid needed, a fake `docker` stands in). CI runs the same `make check`. A new script goes into `SCRIPTS` in the `Makefile` and the `Dockerfile` COPY line; adding it there is part of creating the script and needs no separate OK. CI also builds the image, smoke-tests it and runs `tests/proxy-acceptance.sh` (needs Docker; it starts the guardian from the built image), so leave those to CI.
 
 ## Two roles, one image
 
