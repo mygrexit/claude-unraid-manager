@@ -26,8 +26,8 @@ A release adds an entry to the `<Changes>` section of both `unraid-template.xml`
 
 - The image runs as root, no `USER`: both roles use the root-owned Docker socket or the guardian's sockets, and the guardian enters the host's namespaces for its scan.
 - Logs are plain text lines, not JSON: the audit log goes to the Unraid syslog and the container log, where people read it.
-- A moving tag is what gets installed: the Unraid templates pull `:beta`, because that is how Unraid updates containers. CI tags only versions, `beta` and `latest`, no commit tag: every published image comes from a `v*` tag, which already names its commit.
-- The image smoke test and `tests/proxy-acceptance.sh` run only in CI: they need Docker, which the agent's box does not have.
+- A moving tag is what gets installed: the Unraid templates pull `:beta`, because that is how Unraid updates containers. CI tags releases only by version, `beta` and `latest`, no commit tag: every release image comes from a `v*` tag, which already names its commit (a manual `test-<branch>` image is only for trying a branch on Unraid).
+- The check leaves out what needs Docker (see Check): the agent's box has no container runtime.
 - The scripts sit flat in the repo root, not in `bin/`: the `Dockerfile` copies them flat into `/usr/local/bin`, and moving them would touch the Dockerfile, CI and every test for no gain.
 - `shellcheck` is not pinned: CI uses the runner's version, so a new release can bring new warnings to fix.
 - No `docs/adr/`: the decisions and their reasons live in `docs/security.md` and `docs/hardening-ideas.md`.
