@@ -4,7 +4,7 @@ Public repo on GitHub; strangers open issues, so write issue and PR text for out
 
 ## Check
 
-`bash tests/run.sh` (no Docker or Unraid needed; a fake `docker` stands in). Lint locally with the `shellcheck` command from `.github/workflows/docker-publish.yml`; CI runs it over every script, then `tests/run.sh`. A new script goes into that shellcheck file list and the `Dockerfile` COPY line; adding it to the workflow list is part of creating the script and needs no separate OK. `tests/proxy-acceptance.sh` needs a real guardian; run it only when asked.
+`bash tests/run.sh` (no Docker or Unraid needed; a fake `docker` stands in). Lint locally with the `shellcheck` command from `.github/workflows/docker-publish.yml`; CI runs it over every script, then `tests/run.sh`. A new script goes into that shellcheck file list and the `Dockerfile` COPY line; adding it to the workflow list is part of creating the script and needs no separate OK. CI also builds the image, smoke-tests it and runs `tests/proxy-acceptance.sh` (needs Docker; it starts the guardian from the built image), so leave those to CI.
 
 ## Two roles, one image
 
@@ -20,4 +20,4 @@ The same image runs as the manager (default `CMD`, `entrypoint.sh`) and as the g
 
 ## Releases
 
-A release adds an entry to the `<Changes>` section of both `unraid-template.xml` and `unraid-template-guardian.xml`; a `v*` tag makes CI publish the image.
+A release adds an entry to the `<Changes>` section of both `unraid-template.xml` and `unraid-template-guardian.xml`; a `v*` tag makes CI publish the image. Unraid installs the templates from the separate repo `mygrexit/unraid-templates` (their `TemplateURL`), so both files are then copied there unchanged, merged only once the image is published.
