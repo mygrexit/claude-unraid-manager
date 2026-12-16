@@ -8,7 +8,7 @@ Public repo on GitHub; strangers open issues, so write issue and PR text for out
 
 ## Two roles, one image
 
-The same image runs as the manager (default `CMD`, `entrypoint.sh`) and as the guardian (the Unraid template overrides the command with `/usr/local/bin/guardian`). A change to a script both roles run (`healthcheck`, `claude-audit`, `claude-guard`) affects both: check both paths.
+The same image runs as the manager (default `CMD`, `entrypoint.sh`) and as the guardian (the Unraid template overrides the command with `/usr/local/bin/guardian`). Some scripts tie the two roles together: `healthcheck` runs in both, `guardian-watch` compares the files in its `HASHED` list with the guardian's own copies, and `guardian-audit` parses the lines `claude-audit` writes. A change to one of them affects both roles: check both paths.
 
 ## Guard and managed settings
 
